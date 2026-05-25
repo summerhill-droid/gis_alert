@@ -1,9 +1,10 @@
 /**
  * 서울 횡단보도 CSV → 모바일 앱 번들용 컴팩트 JSON.
  *
- * - lat/lng 컬럼명 자동 감지 (위도/경도, lat/lng, latitude/longitude 등).
- * - 이름 컬럼 자동 감지 (관리번호, name, id 우선순위).
- * - 객체 대신 배열-of-배열 포맷으로 저장하여 파일 크기 최소화: [[id, name, lat, lng], ...].
+ * - lat/lng/id/주소/교차로명/자치구 컬럼명 자동 감지 (한/영 패턴).
+ * - 객체 대신 튜플 배열 포맷으로 저장하여 파일 크기 최소화:
+ *   [[id, gu, address, intersection, lat, lng], ...]
+ * - 교차로명이 "-" 또는 빈 문자열이면 빈 문자열로 정규화 → 소비측 분기 간단.
  *
  * 실행: `pnpm --filter @workspace/scripts run build-crosswalks`
  */
@@ -19,7 +20,9 @@ const OUTPUT = resolve(REPO_ROOT, "artifacts/mobile/assets/crosswalks.json");
 const LAT_PATTERNS = [/^위도$/, /^lat$/i, /^latitude$/i, /lat/i];
 const LNG_PATTERNS = [/^경도$/, /^(lng|lon)$/i, /^longitude$/i, /(lng|lon|long)/i];
 const ID_PATTERNS = [/^관리번호$/, /^id$/i, /^name$/i, /^순번$/];
-const NAME_PATTERNS = [/^횡단보도종류$/, /^name$/i, /^자치구$/, /^관리번호$/];
+const GU_PATTERNS = [/^자치구$/, /^gu$/i, /^district$/i];
+const ADDRESS_PATTERNS = [/^주소$/, /^address$/i, /^addr$/i];
+const INTERSECTION_PATTERNS = [/^교차로명$/, /^intersection$/i, /^crossing$/i];
 
 /** UTF-8 BOM 처리 + 따옴표가 있는 CSV 셀 파싱. */
 function parseCsvLine(line: string): string[] {
@@ -50,6 +53,14 @@ function pickColumn(headers: string[], patterns: RegExp[]): number {
   return -1;
 }
 
+/** "-" / 공백 / 빈 값을 모두 ""로 정규화. */
+function normalizeLabel(v: string | undefined): string {
+  if (!v) return "";
+  const t = v.trim();
+  if (!t || t === "-") return "";
+  return t;
+}
+
 function main() {
   const raw = readFileSync(INPUT, "utf-8").replace(/^\uFEFF/, "");
   const lines = raw.split(/\r?\n/).filter((l) => l.length > 0);
@@ -61,8 +72,9 @@ function main() {
   const latIdx = pickColumn(headers, LAT_PATTERNS);
   const lngIdx = pickColumn(headers, LNG_PATTERNS);
   const idIdx = pickColumn(headers, ID_PATTERNS);
-  const nameIdx = pickColumn(headers, NAME_PATTERNS);
-  const guIdx = headers.findIndex((h) => h === "자치구");
+  const guIdx = pickColumn(headers, GU_PATTERNS);
+  const addrIdx = pickColumn(headers, ADDRESS_PATTERNS);
+  const interIdx = pickColumn(headers, INTERSECTION_PATTERNS);
 
   if (latIdx < 0 || lngIdx < 0) {
     throw new Error(
@@ -70,32 +82,26 @@ function main() {
     );
   }
   console.log(
-    `[detect] lat="${headers[latIdx]}" lng="${headers[lngIdx]}" id="${headers[idIdx] ?? ""}" name="${headers[nameIdx] ?? ""}" gu="${headers[guIdx] ?? ""}"`,
+    `[detect] lat="${headers[latIdx]}" lng="${headers[lngIdx]}" id="${headers[idIdx] ?? ""}" gu="${headers[guIdx] ?? ""}" addr="${headers[addrIdx] ?? ""}" inter="${headers[interIdx] ?? ""}"`,
   );
 
-  const rows: Array<[string, string, number, number]> = [];
+  // 튜플: [id, gu, address, intersection, lat, lng]
+  const rows: Array<[string, string, string, string, number, number]> = [];
   let skipped = 0;
   for (let r = 1; r < lines.length; r++) {
     const cells = parseCsvLine(lines[r]);
     const lat = Number.parseFloat(cells[latIdx]);
     const lng = Number.parseFloat(cells[lngIdx]);
-    if (!Number.isFinite(lat) || !Number.isFinite(lng)) {
-      skipped++;
-      continue;
-    }
-    if (lat < 33 || lat > 39 || lng < 124 || lng > 132) {
-      skipped++;
-      continue;
-    }
+    if (!Number.isFinite(lat) || !Number.isFinite(lng)) { skipped++; continue; }
+    if (lat < 33 || lat > 39 || lng < 124 || lng > 132) { skipped++; continue; }
     const id = idIdx >= 0 ? (cells[idIdx] || `${r}`) : `${r}`;
-    const namePart = nameIdx >= 0 ? cells[nameIdx] : "";
-    const gu = guIdx >= 0 ? cells[guIdx] : "";
-    const name = [gu, namePart].filter(Boolean).join(" ") || id;
-    rows.push([id, name, lat, lng]);
+    const gu = guIdx >= 0 ? normalizeLabel(cells[guIdx]) : "";
+    const address = addrIdx >= 0 ? normalizeLabel(cells[addrIdx]) : "";
+    const intersection = interIdx >= 0 ? normalizeLabel(cells[interIdx]) : "";
+    rows.push([id, gu, address, intersection, lat, lng]);
   }
 
   mkdirSync(dirname(OUTPUT), { recursive: true });
-  // 사람이 읽기 어려워도 번들 크기 우선: 줄바꿈 없이 한 줄로.
   writeFileSync(OUTPUT, JSON.stringify(rows));
 
   const bytes = readFileSync(OUTPUT).byteLength;

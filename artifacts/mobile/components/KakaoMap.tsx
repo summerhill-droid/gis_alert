@@ -5,17 +5,32 @@ import { WebView, WebViewMessageEvent } from "react-native-webview";
 import { DANGER_ZONES } from "@/data/dangerZones";
 import { useColors } from "@/hooks/useColors";
 import { useProtection } from "@/contexts/ProtectionContext";
-// 빌드 스크립트(`scripts/src/buildCrosswalks.ts`)가 생성하는 컴팩트 포맷:
-// [id, name, lat, lng][] — 39k행 ≈ 3MB. require()로 Metro 번들에 포함됨.
+// 빌드 스크립트(`scripts/src/buildCrosswalks.ts`)가 생성하는 컴팩트 튜플:
+// [id, gu, address, intersection, lat, lng] — 39k행. require()로 Metro 번들에 포함됨.
 import CROSSWALKS_RAW from "@/assets/crosswalks.json";
 
 const KAKAO_KEY = "f24b3e12e3246e647e222f62c534115a";
 const NEARBY_RADIUS_M = 500;
 
-type Crosswalk = { id: string; name: string; lat: number; lng: number };
-const CROSSWALKS: Crosswalk[] = (
-  CROSSWALKS_RAW as Array<[string, string, number, number]>
-).map(([id, name, lat, lng]) => ({ id, name, lat, lng }));
+type Crosswalk = {
+  id: string;
+  gu: string;
+  address: string;
+  intersection: string;
+  lat: number;
+  lng: number;
+};
+type Tuple = [string, string, string, string, number, number];
+const CROSSWALKS: Crosswalk[] = (CROSSWALKS_RAW as Tuple[]).map(
+  ([id, gu, address, intersection, lat, lng]) => ({
+    id,
+    gu,
+    address,
+    intersection,
+    lat,
+    lng,
+  }),
+);
 
 /** 두 좌표 간 거리(m). */
 function haversineMeters(
@@ -104,6 +119,20 @@ function buildHtml(bg: string) {
   }
   .cw-popup .name{font-size:12.5px;}
   .cw-popup .dist{font-size:11px;color:#8C97B5;font-weight:500;margin-top:2px;}
+  /* 핀 옆 교차로명 라벨 — 교차로명이 있을 때만 렌더 */
+  .cw-label{
+    transform:translate(8px,-50%);
+    background:rgba(11,16,32,0.78);
+    color:#F4F6FB;
+    padding:2px 7px;
+    border-radius:8px;
+    border:1px solid rgba(255,255,255,0.1);
+    font:600 10.5px -apple-system,Inter,"Apple SD Gothic Neo",sans-serif;
+    white-space:nowrap;
+    box-shadow:0 2px 6px rgba(0,0,0,0.4);
+    pointer-events:none;
+    letter-spacing:0.1px;
+  }
 </style>
 <script src="https://dapi.kakao.com/v2/maps/sdk.js?appkey=${KAKAO_KEY}"></script>
 </head><body>
@@ -195,11 +224,17 @@ function buildHtml(bg: string) {
   function showPopup(item, lat, lng){
     hidePopup();
     var dist = haversine(userLat, userLng, lat, lng);
+    // 표시 우선순위: 교차로명 → 주소 → ID. 모두 "-"/빈값은 빌드 시점에 정규화됨.
+    var displayName = item.intersection || item.address || item.id;
+    var subParts = [];
+    if (item.gu) subParts.push(escapeHtml(item.gu));
+    subParts.push(formatDist(dist) + ' away');
+    subParts.push('ID ' + escapeHtml(String(item.id)));
     var el = document.createElement('div');
     el.className = 'cw-popup';
     el.innerHTML =
-      '<div class="name">' + escapeHtml(item.name || item.id) + '</div>' +
-      '<div class="dist">' + formatDist(dist) + ' away · ID ' + escapeHtml(String(item.id)) + '</div>';
+      '<div class="name">' + escapeHtml(displayName) + '</div>' +
+      '<div class="dist">' + subParts.join(' · ') + '</div>';
     popupOverlay = new kakao.maps.CustomOverlay({
       map: map,
       position: new kakao.maps.LatLng(lat, lng),
@@ -278,6 +313,8 @@ function buildHtml(bg: string) {
   function renderCrosswalks(items){
     clearCrosswalks();
     items.forEach(function(item){
+      var pos = new kakao.maps.LatLng(item.lat, item.lng);
+
       var el = document.createElement('div');
       el.className = 'cw-pin';
       // 짧게 탭한 경우엔 팝업을 띄우지 않음 — 길게 눌렀을 때만.
@@ -286,12 +323,28 @@ function buildHtml(bg: string) {
       });
       var ov = new kakao.maps.CustomOverlay({
         map: map,
-        position: new kakao.maps.LatLng(item.lat, item.lng),
+        position: pos,
         content: el,
         yAnchor: 0.5, xAnchor: 0.5,
         zIndex: 20
       });
       crosswalkOverlays.push(ov);
+
+      // 교차로명 라벨 — "-"/빈 값은 빌드 단계에서 정규화되어 빈 문자열로 옴.
+      if (item.intersection) {
+        var lbl = document.createElement('div');
+        lbl.className = 'cw-label';
+        lbl.textContent = item.intersection;
+        var lblOv = new kakao.maps.CustomOverlay({
+          map: map,
+          position: pos,
+          content: lbl,
+          // 핀 오른쪽에 살짝 띄움 (CSS transform 으로 미세조정)
+          yAnchor: 0.5, xAnchor: 0,
+          zIndex: 21
+        });
+        crosswalkOverlays.push(lblOv);
+      }
     });
   }
 
