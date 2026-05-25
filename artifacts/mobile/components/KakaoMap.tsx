@@ -9,6 +9,7 @@ import { useColors } from "@/hooks/useColors";
 import { useProtection } from "@/contexts/ProtectionContext";
 import { stripParens } from "@/lib/crosswalkName";
 import { consumeMapTarget, subscribeMapTarget } from "@/lib/mapTarget";
+import { useV2XSignals } from "@/hooks/useV2XSignals";
 // 빌드 스크립트(`scripts/src/buildCrosswalks.ts`)가 생성하는 컴팩트 튜플:
 // [id, gu, address, intersection, lat, lng] — 39k행. require()로 Metro 번들에 포함됨.
 import CROSSWALKS_RAW from "@/assets/crosswalks.json";
@@ -139,6 +140,32 @@ function buildHtml(bg: string) {
     pointer-events:none;
     letter-spacing:0.1px;
   }
+  /* V2X 보행 신호 마커 — 교차로 좌표 정중앙 정렬(xAnchor:0.5/yAnchor:0.5).
+     색상은 인라인 background 로, 라벨은 별도 오버레이로 핀 우측에 띄움. */
+  .v2x-pin{
+    width:16px;height:16px;border-radius:50%;
+    border:2px solid #fff;
+    box-shadow:0 0 0 1px rgba(0,0,0,0.4), 0 2px 6px rgba(0,0,0,0.45);
+    pointer-events:none;
+  }
+  .v2x-pin.green{ background:#22C58B; }
+  .v2x-pin.red  { background:#EF4444; }
+  .v2x-pin.grey { background:#9CA3AF; }
+  /* 라벨: 핀 오른쪽에 살짝 띄워서 부착. xAnchor:0 + yAnchor:0.5 로 좌표 우측에 붙음.
+     수평 갭은 margin-left 로 확보 (CSS translate 보정 금지). */
+  .v2x-label{
+    margin-left:14px;
+    background:rgba(11,16,32,0.85);
+    color:#F4F6FB;
+    padding:2px 7px;
+    border-radius:999px;
+    border:1px solid rgba(255,255,255,0.12);
+    font:700 11px -apple-system,Inter,"Apple SD Gothic Neo",sans-serif;
+    white-space:nowrap;
+    box-shadow:0 2px 6px rgba(0,0,0,0.4);
+    pointer-events:none;
+    letter-spacing:0.2px;
+  }
 </style>
 <script src="https://dapi.kakao.com/v2/maps/sdk.js?appkey=${KAKAO_KEY}"></script>
 </head><body>
@@ -152,6 +179,7 @@ function buildHtml(bg: string) {
   var popupOverlay = null;
   var popupHideTimer = null;
   var highlightOverlay = null;
+  var v2xOverlays = [];
   var userLat = 37.5665, userLng = 126.978;
 
   function post(msg){
@@ -312,6 +340,51 @@ function buildHtml(bg: string) {
     });
   }
 
+  /* ───────── V2X 보행 신호 마커 ───────── */
+  function clearV2X(){
+    v2xOverlays.forEach(function(o){ o.setMap(null); });
+    v2xOverlays = [];
+  }
+  function renderV2X(items){
+    clearV2X();
+    if (!items || !items.length) return;
+    var emoji = { green:'🟢', red:'🔴', grey:'⚪' };
+    items.forEach(function(it){
+      if (it.lat == null || it.lng == null) return;
+      var pos = new kakao.maps.LatLng(it.lat, it.lng);
+      var color = (it.color === 'green' || it.color === 'red') ? it.color : 'grey';
+
+      // 핀
+      var dot = document.createElement('div');
+      dot.className = 'v2x-pin ' + color;
+      var pinOv = new kakao.maps.CustomOverlay({
+        map: map,
+        position: pos,
+        content: dot,
+        yAnchor: 0.5, xAnchor: 0.5,
+        zIndex: 30
+      });
+      v2xOverlays.push(pinOv);
+
+      // 라벨 — 핀 우측에 부착. 잔여시간 없을 땐 "—".
+      var lbl = document.createElement('div');
+      lbl.className = 'v2x-label';
+      var t = (typeof it.remainingSec === 'number' && isFinite(it.remainingSec))
+        ? (it.remainingSec + 's')
+        : '—';
+      lbl.textContent = emoji[color] + ' ' + t;
+      var lblOv = new kakao.maps.CustomOverlay({
+        map: map,
+        position: pos,
+        content: lbl,
+        // 핀(반경 8px) 오른쪽에 라벨 좌측이 닿도록 yAnchor:0.5 / xAnchor:0.
+        yAnchor: 0.5, xAnchor: 0,
+        zIndex: 31
+      });
+      v2xOverlays.push(lblOv);
+    });
+  }
+
   /* ───────── 외부에 노출되는 API ───────── */
   window.updateLocation = function(lat, lng, follow){
     userLat = lat; userLng = lng;
@@ -325,6 +398,11 @@ function buildHtml(bg: string) {
   window.updateCrosswalks = function(items){
     if (!map) return;
     renderCrosswalks(items || []);
+  };
+
+  window.updateV2XSignals = function(items){
+    if (!map) return;
+    renderV2X(items || []);
   };
 
   window.recenter = function(lat, lng){
@@ -378,6 +456,7 @@ export function KakaoMap() {
   const { position } = useProtection();
   const readyRef = useRef(false);
   const iframeRef = useRef<HTMLIFrameElement | null>(null);
+  const v2xSignals = useV2XSignals();
 
   /** WebView(네이티브) + iframe(웹) 양쪽에 동일 스크립트를 주입. */
   const runInWebview = useCallback((js: string) => {
@@ -416,6 +495,15 @@ export function KakaoMap() {
     );
   }, [position.lat, position.lng, runInWebview]);
 
+  // V2X 보행 신호: 2초마다 갱신되는 마커 배열을 그대로 WebView 로 푸시.
+  // 빈 배열도 보내서(=업스트림 실패) 이전 마커가 stale 하게 남지 않도록 한다.
+  useEffect(() => {
+    if (!readyRef.current) return;
+    runInWebview(
+      `window.updateV2XSignals && window.updateV2XSignals(${JSON.stringify(v2xSignals)});`,
+    );
+  }, [v2xSignals, runInWebview]);
+
   // Crosswalks 탭에서 setMapTarget 으로 푸시한 좌표를 받아 지도 중앙으로 이동 + 강조 핀 표시.
   const pendingTargetRef = useRef<{ lat: number; lng: number } | null>(null);
   useEffect(() => {
@@ -448,7 +536,8 @@ export function KakaoMap() {
     readyRef.current = true;
     runInWebview(
       `window.updateLocation && window.updateLocation(${position.lat}, ${position.lng}, true);` +
-        `window.requestBounds && window.requestBounds();`,
+        `window.requestBounds && window.requestBounds();` +
+        `window.updateV2XSignals && window.updateV2XSignals(${JSON.stringify(v2xSignals)});`,
     );
     const pending = pendingTargetRef.current;
     if (pending) {

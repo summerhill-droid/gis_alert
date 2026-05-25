@@ -137,17 +137,76 @@ function normalizeIntersection(r: Record<string, unknown>): Intersection | null 
   };
 }
 
+// 서울 V2X SPaT 응답의 표준 상태명 → phase.
+const STAT_TO_PHASE: Record<string, Phase> = {
+  "protected-movement-allowed": "green",
+  "permissive-movement-allowed": "green",
+  "protected-clearance": "yellow",
+  "permissive-clearance": "yellow",
+  "stop-and-remain": "red",
+  "stop-then-proceed": "yellow",
+  dark: "unknown",
+};
+
 function classifyPhase(label?: string, raw?: string): Phase {
-  const s = `${label ?? ""} ${raw ?? ""}`.toLowerCase();
-  if (s.includes("녹") || /\bgreen|^g\b|^2\b|^go\b/.test(s)) return "green";
-  if (s.includes("적") || /\bred|^r\b|^1\b|stop/.test(s)) return "red";
-  if (s.includes("황") || /\byellow|^y\b|^3\b|amber/.test(s)) return "yellow";
+  const s = `${label ?? ""} ${raw ?? ""}`.toLowerCase().trim();
+  if (!s) return "unknown";
+  // 정확 매칭 우선
+  for (const key of Object.keys(STAT_TO_PHASE)) {
+    if (s.includes(key)) return STAT_TO_PHASE[key];
+  }
+  // 사용자 사양: 보행/allowed/walk → green, 정지/stop/wait → red
+  if (s.includes("보행") || s.includes("allowed") || s.includes("walk") || s.includes("녹") || /\bgreen|^g\b|^2\b|^go\b/.test(s)) {
+    return "green";
+  }
+  if (s.includes("정지") || s.includes("stop") || s.includes("wait") || s.includes("적") || /\bred|^r\b|^1\b/.test(s)) {
+    return "red";
+  }
+  if (s.includes("황") || s.includes("yellow") || s.includes("amber") || s.includes("clearance") || /^y\b|^3\b/.test(s)) {
+    return "yellow";
+  }
   return "unknown";
 }
+
+// SPaT Fusion 응답은 8방위 키(<dir>PdsgStatNm / <dir>PdsgRmdrCs)에 보행 신호를 담는다.
+const DIR_CODES = ["nt", "ne", "et", "se", "st", "sw", "wt", "nw"] as const;
+
+// phase 우선순위 — 마커 1개로 표시할 때 어떤 방향 신호를 대표로 쓸지 결정.
+const PHASE_PRIORITY: Record<Phase, number> = { green: 3, red: 2, yellow: 1, unknown: 0 };
 
 function normalizeSignal(r: Record<string, unknown>): Signal | null {
   const itstId = pickStr(r, "itstId", "ITST_ID", "itst_id");
   if (!itstId) return null;
+
+  // 1) 방위 기반 보행 신호 추출 (실제 응답 스키마)
+  let best: { phase: Phase; remainingSec?: number; label?: string } | null = null;
+  for (const code of DIR_CODES) {
+    const stat = pickStr(r, `${code}PdsgStatNm`);
+    const rmdrDs = pickNum(r, `${code}PdsgRmdrCs`); // deciseconds
+    if (!stat && rmdrDs === undefined) continue;
+    const phase = classifyPhase(stat);
+    const remainingSec = rmdrDs !== undefined ? Math.max(0, Math.round(rmdrDs / 10)) : undefined;
+    if (
+      !best ||
+      PHASE_PRIORITY[phase] > PHASE_PRIORITY[best.phase] ||
+      (PHASE_PRIORITY[phase] === PHASE_PRIORITY[best.phase] &&
+        remainingSec !== undefined &&
+        (best.remainingSec === undefined || remainingSec < best.remainingSec))
+    ) {
+      best = { phase, remainingSec, label: stat };
+    }
+  }
+  if (best) {
+    return {
+      itstId,
+      phase: best.phase,
+      phaseLabel: best.label,
+      remainingSec: best.remainingSec,
+      raw: r,
+    };
+  }
+
+  // 2) 폴백: 일부 응답이 flat 한 phase/remaining 필드를 쓰는 경우
   const remaining = pickNum(
     r,
     "minEndTime",
@@ -160,6 +219,7 @@ function normalizeSignal(r: Record<string, unknown>): Signal | null {
   );
   const phaseLabel = pickStr(r, "phaseTyNm", "phaseNm", "signalNm", "phaseName");
   const phaseRaw = pickStr(r, "phaseNo", "phase", "phaseStatus", "currentPhase", "phaseTy");
+  if (!phaseLabel && !phaseRaw && remaining === undefined) return null;
   return {
     itstId,
     phase: classifyPhase(phaseLabel, phaseRaw),
