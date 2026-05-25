@@ -83,18 +83,20 @@ function buildHtml(bg: string) {
   /* 횡단보도 핀 — 위치 정렬은 CustomOverlay 의 xAnchor/yAnchor (둘 다 0.5) 가
      담당한다. CSS 에서 translate(-50%,-50%) 같은 중앙 보정을 추가로 걸면
      좌표에서 어긋나므로 절대 추가하지 말 것. transition/scale 만 사용. */
+  /* CSV 횡단보도 핀 — V2X 신호 마커(원형)와 시각적으로 구분되도록 작은 회색 정사각형.
+     border-radius 없이 사각형 유지. */
   .cw-pin{
-    width:14px;height:14px;border-radius:50%;
-    background:#22C58B;border:2px solid #fff;
-    box-shadow:0 2px 6px rgba(0,0,0,0.5);
+    width:10px;height:10px;border-radius:2px;
+    background:#9CA3AF;border:1.5px solid #fff;
+    box-shadow:0 1px 4px rgba(0,0,0,0.5);
     transition:transform .15s ease, box-shadow .15s ease;
     cursor:pointer;
     touch-action:manipulation;
     -webkit-user-select:none;user-select:none;
   }
   .cw-pin.pressing{
-    transform:scale(1.4);
-    box-shadow:0 4px 12px rgba(34,197,139,0.6);
+    transform:scale(1.5);
+    box-shadow:0 4px 10px rgba(156,163,175,0.7);
   }
   /* 팝업 — yAnchor:1.0 + xAnchor:0.5 로 핀 바로 위에 정렬.
      수직 갭만 margin-bottom 으로 확보 (수평 보정 금지). */
@@ -150,7 +152,7 @@ function buildHtml(bg: string) {
   }
   .v2x-pin.green{ background:#22C58B; }
   .v2x-pin.red  { background:#EF4444; }
-  .v2x-pin.grey { background:#9CA3AF; }
+  .v2x-pin.grey { background:#4B5563; }
   /* 라벨: 핀 오른쪽에 살짝 띄워서 부착. xAnchor:0 + yAnchor:0.5 로 좌표 우측에 붙음.
      수평 갭은 margin-left 로 확보 (CSS translate 보정 금지). */
   .v2x-label{
@@ -321,22 +323,8 @@ function buildHtml(bg: string) {
         zIndex: 20
       });
       crosswalkOverlays.push(ov);
-
-      // 교차로명 라벨 — 핀 위쪽에 띄움. 빌드/로딩 단계에서 괄호 제거됨.
-      if (item.intersection) {
-        var lbl = document.createElement('div');
-        lbl.className = 'cw-label';
-        lbl.textContent = item.intersection;
-        var lblOv = new kakao.maps.CustomOverlay({
-          map: map,
-          position: pos,
-          content: lbl,
-          // 사양: 라벨 하단-중앙이 좌표에 정렬되도록 yAnchor:1.0, xAnchor:0.5.
-          yAnchor: 1.0, xAnchor: 0.5,
-          zIndex: 21
-        });
-        crosswalkOverlays.push(lblOv);
-      }
+      // 사양: CSV 핀은 회색 사각형만 — 교차로명 라벨은 표시하지 않음
+      // (실시간 신호가 있는 V2X 마커와 시각적으로 구분).
     });
   }
 
