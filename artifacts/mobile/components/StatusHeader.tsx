@@ -18,7 +18,7 @@ import { useProtection } from "@/contexts/ProtectionContext";
 export function StatusHeader() {
   const colors = useColors();
   const insets = useSafeAreaInsets();
-  const { enabled, toggle, walking, speedKmh } = useProtection();
+  const { enabled, toggle, locationStatus } = useProtection();
 
   const dot = useSharedValue(0);
   useEffect(() => {
@@ -87,7 +87,13 @@ export function StatusHeader() {
               <Text style={[styles.metaText, { color: colors.mutedForeground }]}>
                 {enabled ? "보호 모드 작동 중" : "보호 모드 꺼짐"}
                 {"  ·  "}
-                {walking ? `${speedKmh.toFixed(1)} km/h` : "정지"}
+                {locationStatus === "granted"
+                  ? "GPS 추적 중"
+                  : locationStatus === "simulated"
+                  ? "데모 위치"
+                  : locationStatus === "denied"
+                  ? "위치 권한 없음"
+                  : "위치 확인 중"}
               </Text>
             </View>
           </View>
