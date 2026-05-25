@@ -1,5 +1,7 @@
+import { Feather } from "@expo/vector-icons";
 import React, { useEffect, useMemo, useRef } from "react";
-import { Platform, StyleSheet, View } from "react-native";
+import { Platform, Pressable, StyleSheet, View } from "react-native";
+import { useSafeAreaInsets } from "react-native-safe-area-context";
 import { WebView, WebViewMessageEvent } from "react-native-webview";
 
 import { DANGER_ZONES } from "@/data/dangerZones";
@@ -120,6 +122,21 @@ function buildHtml(bg: string) {
   }
   .cw-popup .name{font-size:12.5px;}
   .cw-popup .dist{font-size:11px;color:#8C97B5;font-weight:500;margin-top:2px;}
+  /* Crosswalks 탭에서 선택된 핀을 강조하는 오버레이.
+     일반 cw-pin 보다 큼 + 파란색 + 펄스 링으로 시각 차별화. */
+  .cw-highlight{
+    width:22px;height:22px;border-radius:50%;
+    background:#3B82F6;border:3px solid #fff;
+    box-shadow:0 0 0 4px rgba(59,130,246,0.35), 0 4px 14px rgba(0,0,0,0.55);
+    transform:translate(-50%,-50%);
+    animation:hl-pulse 1.4s infinite;
+    pointer-events:none;
+  }
+  @keyframes hl-pulse{
+    0%{box-shadow:0 0 0 4px rgba(59,130,246,0.45), 0 4px 14px rgba(0,0,0,0.55);}
+    70%{box-shadow:0 0 0 16px rgba(59,130,246,0), 0 4px 14px rgba(0,0,0,0.55);}
+    100%{box-shadow:0 0 0 4px rgba(59,130,246,0), 0 4px 14px rgba(0,0,0,0.55);}
+  }
   /* 핀 옆 교차로명 라벨 — 교차로명이 있을 때만 렌더 */
   .cw-label{
     transform:translate(8px,-50%);
@@ -147,6 +164,7 @@ function buildHtml(bg: string) {
   var crosswalkOverlays = [];   // CustomOverlay 인스턴스 목록
   var popupOverlay = null;
   var popupHideTimer = null;
+  var highlightOverlay = null;  // Crosswalks 탭에서 선택된 핀 강조 오버레이
   var userLat = 37.5665, userLng = 126.978;
 
   function post(msg){
@@ -378,6 +396,27 @@ function buildHtml(bg: string) {
     map.setLevel(2);
     map.panTo(new kakao.maps.LatLng(lat, lng));
   };
+  // Crosswalks 탭에서 선택된 핀 위치에 파란 강조 마커를 표시.
+  // 매번 기존 오버레이를 정리하고 새 좌표에 새로 만든다(이동 애니메이션은 불필요).
+  window.setHighlight = function(lat, lng){
+    if (!map) return;
+    window.clearHighlight();
+    var el = document.createElement('div');
+    el.className = 'cw-highlight';
+    highlightOverlay = new kakao.maps.CustomOverlay({
+      map: map,
+      position: new kakao.maps.LatLng(lat, lng),
+      content: el,
+      yAnchor: 0.5, xAnchor: 0.5,
+      zIndex: 50
+    });
+  };
+  window.clearHighlight = function(){
+    if (highlightOverlay) {
+      highlightOverlay.setMap(null);
+      highlightOverlay = null;
+    }
+  };
 
   kakao.maps.load(init);
 </script>
@@ -426,7 +465,7 @@ export function KakaoMap() {
     );
   }, [position.lat, position.lng]);
 
-  // Crosswalks 탭에서 setMapTarget 으로 푸시한 좌표를 받아 지도 중앙으로 이동.
+  // Crosswalks 탭에서 setMapTarget 으로 푸시한 좌표를 받아 지도 중앙으로 이동 + 강조 핀 표시.
   // 구독자는 ready 와 무관하게 등록되지만, runInWebview 는 ready 전엔 no-op.
   // ready 직후 들어온 target 이 누락되지 않도록 pendingTargetRef 로 보관.
   const pendingTargetRef = useRef<{ lat: number; lng: number } | null>(null);
@@ -436,7 +475,10 @@ export function KakaoMap() {
         pendingTargetRef.current = { lat, lng };
         return;
       }
-      runInWebview(`window.centerMap && window.centerMap(${lat}, ${lng});`);
+      runInWebview(
+        `window.centerMap && window.centerMap(${lat}, ${lng});` +
+          `window.setHighlight && window.setHighlight(${lat}, ${lng});`,
+      );
     };
     const unsub = subscribeMapTarget((t) => flush(t.lat, t.lng));
     // 구독 시점에 이미 대기 중인 target 이 있다면(다른 탭에서 먼저 setMapTarget) 즉시 처리.
@@ -444,6 +486,14 @@ export function KakaoMap() {
     if (initial) flush(initial.lat, initial.lng);
     return unsub;
   }, []);
+
+  // "내 위치" 리셋 버튼: 사용자 GPS 로 다시 센터 + 강조 핀 제거.
+  const handleRecenterToMe = () => {
+    runInWebview(
+      `window.recenter && window.recenter(${position.lat}, ${position.lng});` +
+        `window.clearHighlight && window.clearHighlight();`,
+    );
+  };
 
   const handleReady = () => {
     readyRef.current = true;
@@ -457,12 +507,13 @@ export function KakaoMap() {
       `window.updateLocation && window.updateLocation(${position.lat}, ${position.lng}, true);` +
         `window.updateCrosswalks && window.updateCrosswalks(${JSON.stringify(nearby)});`,
     );
-    // ready 이전에 들어온 centerMap 요청이 있다면 지금 flush.
+    // ready 이전에 들어온 centerMap 요청이 있다면 지금 flush (강조 핀도 함께).
     const pending = pendingTargetRef.current;
     if (pending) {
       pendingTargetRef.current = null;
       runInWebview(
-        `window.centerMap && window.centerMap(${pending.lat}, ${pending.lng});`,
+        `window.centerMap && window.centerMap(${pending.lat}, ${pending.lng});` +
+          `window.setHighlight && window.setHighlight(${pending.lat}, ${pending.lng});`,
       );
     }
   };
@@ -488,6 +539,28 @@ export function KakaoMap() {
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, []);
 
+  const insets = useSafeAreaInsets();
+  // 탭바(약 70px) 위로 살짝 띄움. 안전 영역 + 탭바 높이 고려.
+  const buttonBottom = (insets.bottom || 0) + 86;
+
+  const myLocationButton = (
+    <Pressable
+      onPress={handleRecenterToMe}
+      accessibilityLabel="내 위치로 이동"
+      style={({ pressed }) => [
+        styles.locBtn,
+        {
+          bottom: buttonBottom,
+          backgroundColor: colors.card,
+          borderColor: colors.border,
+          opacity: pressed ? 0.75 : 1,
+        },
+      ]}
+    >
+      <Feather name="navigation" size={20} color={colors.accent} />
+    </Pressable>
+  );
+
   if (Platform.OS === "web") {
     return (
       <View style={[StyleSheet.absoluteFill, { backgroundColor: colors.background }]}>
@@ -497,22 +570,44 @@ export function KakaoMap() {
           srcDoc={html}
           style={{ border: 0, width: "100%", height: "100%" }}
         />
+        {myLocationButton}
       </View>
     );
   }
 
   return (
-    <WebView
-      ref={webRef}
-      style={[StyleSheet.absoluteFill, { backgroundColor: colors.background }]}
-      originWhitelist={["*"]}
-      source={{ html, baseUrl: "https://localhost" }}
-      onMessage={onMessage}
-      javaScriptEnabled
-      domStorageEnabled
-      mixedContentMode="always"
-      setSupportMultipleWindows={false}
-      androidLayerType="hardware"
-    />
+    <View style={[StyleSheet.absoluteFill, { backgroundColor: colors.background }]}>
+      <WebView
+        ref={webRef}
+        style={StyleSheet.absoluteFill}
+        originWhitelist={["*"]}
+        source={{ html, baseUrl: "https://localhost" }}
+        onMessage={onMessage}
+        javaScriptEnabled
+        domStorageEnabled
+        mixedContentMode="always"
+        setSupportMultipleWindows={false}
+        androidLayerType="hardware"
+      />
+      {myLocationButton}
+    </View>
   );
 }
+
+const styles = StyleSheet.create({
+  locBtn: {
+    position: "absolute",
+    right: 14,
+    width: 46,
+    height: 46,
+    borderRadius: 23,
+    alignItems: "center",
+    justifyContent: "center",
+    borderWidth: 1,
+    shadowColor: "#000",
+    shadowOpacity: 0.35,
+    shadowRadius: 8,
+    shadowOffset: { width: 0, height: 4 },
+    elevation: 6,
+  },
+});

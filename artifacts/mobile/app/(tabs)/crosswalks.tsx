@@ -40,7 +40,7 @@ export default function CrosswalksScreen() {
     // 대상 좌표 설정 → KakaoMap 이 구독해서 window.centerMap 호출.
     setMapTarget(item.lat, item.lng);
     // 동일한 (tabs) 그룹 내 라우트로 이동. expo-router 가 자동으로 탭 전환.
-    router.navigate("/(tabs)/");
+    router.navigate("/(tabs)");
   };
 
   return (
