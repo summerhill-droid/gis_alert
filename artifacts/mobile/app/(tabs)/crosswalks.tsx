@@ -1,13 +1,14 @@
 import { Feather } from "@expo/vector-icons";
 import { StatusBar } from "expo-status-bar";
 import { router } from "expo-router";
-import React from "react";
+import React, { useMemo, useState } from "react";
 import {
   FlatList,
   Platform,
   Pressable,
   StyleSheet,
   Text,
+  TextInput,
   View,
 } from "react-native";
 import { useSafeAreaInsets } from "react-native-safe-area-context";
@@ -18,6 +19,7 @@ import {
   useNearbyCsvCrosswalks,
   type NearbyCsvCrosswalk,
 } from "@/hooks/useNearbyCsvCrosswalks";
+import { stripParens } from "@/lib/crosswalkName";
 import { setMapTarget } from "@/lib/mapTarget";
 
 function formatDistance(m: number) {
@@ -30,16 +32,25 @@ export default function CrosswalksScreen() {
   const insets = useSafeAreaInsets();
   const { position, hasFix } = useProtection();
 
-  // radiusM=null → 전체 횡단보도를 거리 기준으로 정렬해 반환.
-  // 10초마다 자동 재계산 (위치 변동이 없어도).
   const all = useNearbyCsvCrosswalks(hasFix ? position : null, null, 10_000);
+  const [query, setQuery] = useState("");
+
+  // 검색: `주소` + 괄호 제거된 `교차로명` 양쪽에 대해 부분일치(대소문자 무시).
+  // 한글에는 대소문자 개념이 없지만 영문/기호 검색을 위해 lowerCase 정규화 유지.
+  const filtered = useMemo(() => {
+    const q = query.trim().toLocaleLowerCase();
+    if (!q) return all;
+    return all.filter((item) => {
+      const name = stripParens(item.intersection).toLocaleLowerCase();
+      const addr = (item.address || "").toLocaleLowerCase();
+      return name.includes(q) || addr.includes(q);
+    });
+  }, [all, query]);
 
   const topPad = Platform.OS === "web" ? Math.max(insets.top, 16) : insets.top + 8;
 
   const handlePress = (item: NearbyCsvCrosswalk) => {
-    // 대상 좌표 설정 → KakaoMap 이 구독해서 window.centerMap 호출.
     setMapTarget(item.lat, item.lng);
-    // 동일한 (tabs) 그룹 내 라우트로 이동. expo-router 가 자동으로 탭 전환.
     router.navigate("/(tabs)");
   };
 
@@ -52,6 +63,38 @@ export default function CrosswalksScreen() {
         <Text style={[styles.subtitle, { color: colors.mutedForeground }]}>
           가까운 순으로 정렬 · 10초마다 갱신 · 총 {all.length.toLocaleString()}개
         </Text>
+
+        <View
+          style={[
+            styles.searchBar,
+            {
+              backgroundColor: colors.secondary,
+              borderColor: colors.border,
+            },
+          ]}
+        >
+          <Feather name="search" size={16} color={colors.mutedForeground} />
+          <TextInput
+            value={query}
+            onChangeText={setQuery}
+            placeholder="주소 또는 교차로명 검색"
+            placeholderTextColor={colors.mutedForeground}
+            style={[styles.searchInput, { color: colors.foreground }]}
+            autoCorrect={false}
+            autoCapitalize="none"
+            returnKeyType="search"
+            clearButtonMode="while-editing"
+          />
+          {query.length > 0 ? (
+            <Pressable
+              onPress={() => setQuery("")}
+              hitSlop={10}
+              accessibilityLabel="검색어 지우기"
+            >
+              <Feather name="x" size={16} color={colors.mutedForeground} />
+            </Pressable>
+          ) : null}
+        </View>
       </View>
 
       {!hasFix ? (
@@ -68,16 +111,22 @@ export default function CrosswalksScreen() {
           title="횡단보도 데이터가 없습니다"
           subtitle="CSV 로드를 확인하세요"
         />
+      ) : filtered.length === 0 ? (
+        <EmptyState
+          colors={colors}
+          icon="search"
+          title="검색 결과가 없습니다"
+        />
       ) : (
         <FlatList
-          data={all}
+          data={filtered}
           keyExtractor={(item) => item.id}
           contentContainerStyle={{ paddingHorizontal: 14, paddingTop: 10, paddingBottom: 24 }}
-          // 39k 행 — initialNumToRender / windowSize 작게 잡아 초기 렌더 빠르게.
           initialNumToRender={20}
           windowSize={10}
           maxToRenderPerBatch={20}
           removeClippedSubviews
+          keyboardShouldPersistTaps="handled"
           renderItem={({ item }) => (
             <CrosswalkRow item={item} onPress={() => handlePress(item)} />
           )}
@@ -95,15 +144,14 @@ function CrosswalkRow({
   onPress: () => void;
 }) {
   const colors = useColors();
-  const hasIntersection = !!item.intersection;
+  const cleanIntersection = stripParens(item.intersection);
+  const hasIntersection = !!cleanIntersection;
   const hasAddress = !!item.address;
-  // 표시 우선순위: 교차로명(있으면) → 주소 fallback. 둘 다 없으면 ID.
   const primary = hasIntersection
-    ? item.intersection
+    ? cleanIntersection
     : hasAddress
     ? item.address
     : `ID ${item.id}`;
-  // primary 가 교차로명일 때만 주소를 보조 라인으로 표시.
   const secondary = hasIntersection && hasAddress ? item.address : null;
 
   return (
@@ -199,7 +247,7 @@ const styles = StyleSheet.create({
     paddingHorizontal: 18,
     paddingBottom: 14,
     borderBottomWidth: 1,
-    gap: 4,
+    gap: 8,
   },
   title: {
     fontSize: 22,
@@ -209,6 +257,22 @@ const styles = StyleSheet.create({
     fontSize: 12,
     fontFamily: "Inter_500Medium",
     letterSpacing: 0.3,
+  },
+  searchBar: {
+    flexDirection: "row",
+    alignItems: "center",
+    gap: 8,
+    paddingHorizontal: 12,
+    paddingVertical: Platform.OS === "ios" ? 10 : 6,
+    borderRadius: 12,
+    borderWidth: 1,
+    marginTop: 6,
+  },
+  searchInput: {
+    flex: 1,
+    fontSize: 14,
+    fontFamily: "Inter_500Medium",
+    padding: 0,
   },
   row: {
     flexDirection: "row",
@@ -229,13 +293,11 @@ const styles = StyleSheet.create({
     fontFamily: "Inter_700Bold",
   },
   primary: {
-    // 사양: 교차로명이 큰 글씨로 위에.
     fontSize: 15,
     fontFamily: "Inter_700Bold",
     lineHeight: 19,
   },
   secondary: {
-    // 사양: 주소는 작은 보조 텍스트로 아래.
     fontSize: 12,
     fontFamily: "Inter_500Medium",
     lineHeight: 16,
