@@ -86,8 +86,8 @@ function buildHtml(bg: string) {
   /* CSV 횡단보도 핀 — V2X 마커(채워진 큰 원)와 시각적으로 구분되도록
      흰색 배경 + 회색 테두리의 작은 원. */
   .cw-pin{
-    width:10px;height:10px;border-radius:50%;
-    background:transparent;border:1.5px solid #999999;
+    width:16px;height:16px;border-radius:50%;
+    background:transparent;border:2px solid #2196F3;
     box-shadow:0 1px 3px rgba(0,0,0,0.4);
     transition:transform .15s ease, box-shadow .15s ease;
     cursor:pointer;
