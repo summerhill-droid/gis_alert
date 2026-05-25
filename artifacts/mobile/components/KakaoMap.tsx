@@ -79,21 +79,24 @@ function buildHtml(bg: string) {
     70%{box-shadow:0 0 0 18px rgba(59,130,246,0);}
     100%{box-shadow:0 0 0 0 rgba(59,130,246,0);}
   }
-  /* 횡단보도 핀 — 탭(클릭) 시 살짝 커지도록 transition */
+  /* 횡단보도 핀 — 위치 정렬은 CustomOverlay 의 xAnchor/yAnchor (둘 다 0.5) 가
+     담당한다. CSS 에서 translate(-50%,-50%) 같은 중앙 보정을 추가로 걸면
+     좌표에서 어긋나므로 절대 추가하지 말 것. transition/scale 만 사용. */
   .cw-pin{
     width:14px;height:14px;border-radius:50%;
     background:#22C58B;border:2px solid #fff;
     box-shadow:0 2px 6px rgba(0,0,0,0.5);
-    transform:translate(-50%,-50%);
     transition:transform .15s ease, box-shadow .15s ease;
     cursor:pointer;
     touch-action:manipulation;
     -webkit-user-select:none;user-select:none;
   }
   .cw-pin.pressing{
-    transform:translate(-50%,-50%) scale(1.4);
+    transform:scale(1.4);
     box-shadow:0 4px 12px rgba(34,197,139,0.6);
   }
+  /* 팝업 — yAnchor:1.0 + xAnchor:0.5 로 핀 바로 위에 정렬.
+     수직 갭만 margin-bottom 으로 확보 (수평 보정 금지). */
   .cw-popup{
     background:rgba(11,16,32,0.95);
     color:#F4F6FB;
@@ -104,7 +107,7 @@ function buildHtml(bg: string) {
     white-space:nowrap;
     box-shadow:0 8px 24px rgba(0,0,0,0.5);
     pointer-events:none;
-    transform:translate(-50%,-110%);
+    margin-bottom:14px;
   }
   /* Crosswalks 탭에서 선택된 핀을 강조하는 빨간 물방울(teardrop) 마커.
      일반 cw-pin 과 시각적으로 확실히 구분되도록 SVG 로 그린다.
@@ -121,10 +124,10 @@ function buildHtml(bg: string) {
     50%{transform:translateY(-4px);}
   }
   /* 핀 위쪽에 떠 있는 교차로명 라벨.
-     수평 중앙 정렬은 CustomOverlay 의 xAnchor:0.5 가 담당하고,
-     CSS 에서는 핀 위쪽으로의 수직 오프셋만 처리. */
+     CustomOverlay 의 xAnchor:0.5 + yAnchor:1.0 로 라벨의 하단-중앙이 좌표에 정렬됨.
+     핀(반경 7px) 위로 띄우기 위한 수직 갭만 margin-bottom 으로 확보. 수평 보정 금지. */
   .cw-label{
-    transform:translateY(-22px);
+    margin-bottom:12px;
     background:rgba(11,16,32,0.78);
     color:#F4F6FB;
     padding:2px 7px;
@@ -300,7 +303,8 @@ function buildHtml(bg: string) {
           map: map,
           position: pos,
           content: lbl,
-          yAnchor: 0.5, xAnchor: 0.5,
+          // 사양: 라벨 하단-중앙이 좌표에 정렬되도록 yAnchor:1.0, xAnchor:0.5.
+          yAnchor: 1.0, xAnchor: 0.5,
           zIndex: 21
         });
         crosswalkOverlays.push(lblOv);
