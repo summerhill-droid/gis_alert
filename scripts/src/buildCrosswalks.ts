@@ -61,6 +61,16 @@ function normalizeLabel(v: string | undefined): string {
   return t;
 }
 
+/**
+ * 교차로명에서 괄호 부분 제거. 한글/영문 괄호 모두 처리.
+ * 예) "석탑프라자(경보)" → "석탑프라자", "논현지구대(연등)" → "논현지구대"
+ * 괄호 제거 후 빈 문자열이 되면 빈 문자열 반환 (소비측이 그대로 falsy 분기).
+ */
+function stripParens(v: string): string {
+  // ASCII () 및 전각 （） 모두 매칭. 비탐욕적으로 매칭하여 중첩 없는 일반적인 케이스 처리.
+  return v.replace(/[(（][^)）]*[)）]/g, "").trim();
+}
+
 function main() {
   const raw = readFileSync(INPUT, "utf-8").replace(/^\uFEFF/, "");
   const lines = raw.split(/\r?\n/).filter((l) => l.length > 0);
@@ -97,7 +107,7 @@ function main() {
     const id = idIdx >= 0 ? (cells[idIdx] || `${r}`) : `${r}`;
     const gu = guIdx >= 0 ? normalizeLabel(cells[guIdx]) : "";
     const address = addrIdx >= 0 ? normalizeLabel(cells[addrIdx]) : "";
-    const intersection = interIdx >= 0 ? normalizeLabel(cells[interIdx]) : "";
+    const intersection = interIdx >= 0 ? stripParens(normalizeLabel(cells[interIdx])) : "";
     rows.push([id, gu, address, intersection, lat, lng]);
   }
 

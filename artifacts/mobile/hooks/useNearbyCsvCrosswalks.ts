@@ -48,16 +48,29 @@ function haversineMeters(
 }
 
 /**
- * 위도 보정 bbox 프리필터 → 정확한 haversine → 정렬.
- * 위도 1° ≈ 111km, 경도 1° ≈ 111km × cos(lat).
- * 서울(~37°N) 에서는 0.005° lng ≈ 444m 밖에 안되므로 고정 ±0.005° 를 쓰면
- * 동/서쪽 500m 경계 근처 횡단보도가 누락됨. 반드시 cos(lat) 보정.
- * 부동소수 오차 대비 +5% safety margin.
+ * radiusM === null  → 전체 39k개를 거리 계산 후 정렬해 반환.
+ * radiusM === 숫자  → 위도-보정 bbox 프리필터 → haversine → radius 이내 + 정렬.
+ *
+ * 전체 모드는 한 번 호출당 39k × haversine ≈ 수십ms. FlatList 가상화 덕에
+ * 렌더 비용은 화면에 보이는 행 수에만 비례.
  */
 export function findNearbyCsv(
   origin: { lat: number; lng: number },
-  radiusM = 500,
+  radiusM: number | null = 500,
 ): NearbyCsvCrosswalk[] {
+  if (radiusM === null) {
+    const all: NearbyCsvCrosswalk[] = new Array(CROSSWALKS.length);
+    for (let i = 0; i < CROSSWALKS.length; i++) {
+      const c = CROSSWALKS[i];
+      all[i] = { ...c, distance: haversineMeters(origin.lat, origin.lng, c.lat, c.lng) };
+    }
+    all.sort((a, b) => a.distance - b.distance);
+    return all;
+  }
+
+  // 위도 1° ≈ 111km, 경도 1° ≈ 111km × cos(lat).
+  // 서울(~37°N) 에서 0.005° lng ≈ 444m 밖에 안되므로 반드시 cos(lat) 보정.
+  // 부동소수 오차 대비 +5% safety margin.
   const dLatDeg = (radiusM * 1.05) / 111_000;
   const dLngDeg =
     (radiusM * 1.05) /
@@ -78,12 +91,12 @@ export function findNearbyCsv(
 }
 
 /**
- * 사용자 위치가 바뀔 때마다 + 10초마다 재계산.
- * 위치는 바뀌지 않지만 주변 검색을 새로 고치고 싶은 경우(데이터 갱신 등)를 대비한 폴링.
+ * 사용자 위치가 바뀔 때마다 + (옵션) refreshMs 간격으로 재계산.
+ * radiusM=null 이면 전체 39k 거리 정렬 결과 반환.
  */
 export function useNearbyCsvCrosswalks(
   origin: { lat: number; lng: number } | null,
-  radiusM = 500,
+  radiusM: number | null = 500,
   refreshMs = 10_000,
 ): NearbyCsvCrosswalk[] {
   const [tick, setTick] = useState(0);
@@ -97,7 +110,6 @@ export function useNearbyCsvCrosswalks(
   return useMemo(() => {
     if (!origin) return [];
     return findNearbyCsv(origin, radiusM);
-    // tick 은 의도적 의존성 — 위치/반경 변화가 없어도 폴링으로 다시 계산.
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [origin?.lat, origin?.lng, radiusM, tick]);
 }
