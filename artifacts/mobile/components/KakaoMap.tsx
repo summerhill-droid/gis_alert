@@ -241,7 +241,8 @@ function buildHtml(bg: string) {
       position: new kakao.maps.LatLng(userLat, userLng),
       content: dot,
       yAnchor: 0.5, xAnchor: 0.5,
-      zIndex: 5
+      // 항상 다른 모든 마커(횡단보도/V2X/팝업/하이라이트) 위에 렌더.
+      zIndex: 9999
     });
 
     kakao.maps.event.addListener(map, 'click', hidePopup);
