@@ -457,6 +457,14 @@ export function KakaoMap() {
       `window.updateLocation && window.updateLocation(${position.lat}, ${position.lng}, true);` +
         `window.updateCrosswalks && window.updateCrosswalks(${JSON.stringify(nearby)});`,
     );
+    // ready 이전에 들어온 centerMap 요청이 있다면 지금 flush.
+    const pending = pendingTargetRef.current;
+    if (pending) {
+      pendingTargetRef.current = null;
+      runInWebview(
+        `window.centerMap && window.centerMap(${pending.lat}, ${pending.lng});`,
+      );
+    }
   };
 
   const onMessage = (e: WebViewMessageEvent) => {
