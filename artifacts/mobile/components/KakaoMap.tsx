@@ -366,22 +366,30 @@ function buildHtml(bg: string) {
       });
       v2xOverlays.push(pinOv);
 
-      // 라벨 — 핀 우측에 부착. 잔여시간 없을 땐 "—".
-      var lbl = document.createElement('div');
-      lbl.className = 'v2x-label';
-      var t = (typeof it.remainingSec === 'number' && isFinite(it.remainingSec))
-        ? (it.remainingSec + 's')
-        : '—';
-      lbl.textContent = emoji[color] + ' ' + t;
-      var lblOv = new kakao.maps.CustomOverlay({
-        map: map,
-        position: pos,
-        content: lbl,
-        // 핀(반경 8px) 오른쪽에 라벨 좌측이 닿도록 yAnchor:0.5 / xAnchor:0.
-        yAnchor: 0.5, xAnchor: 0,
-        zIndex: 31
-      });
-      v2xOverlays.push(lblOv);
+      // 라벨 — 핀 우측에 부착.
+      //  - green/red: "🟢 12s" / "🔴 5s" (잔여시간 없으면 emoji 만)
+      //  - grey: "⚫ 망원역" 형태 (교차로명 있을 때만 표시, 시간 없음)
+      var labelText = null;
+      if (color === 'grey') {
+        if (it.name) labelText = emoji.grey + ' ' + it.name;
+      } else {
+        var hasSec = (typeof it.remainingSec === 'number' && isFinite(it.remainingSec));
+        labelText = emoji[color] + (hasSec ? (' ' + it.remainingSec + 's') : '');
+      }
+      if (labelText) {
+        var lbl = document.createElement('div');
+        lbl.className = 'v2x-label';
+        lbl.textContent = labelText;
+        var lblOv = new kakao.maps.CustomOverlay({
+          map: map,
+          position: pos,
+          content: lbl,
+          // 핀(반경 8px) 오른쪽에 라벨 좌측이 닿도록 yAnchor:0.5 / xAnchor:0.
+          yAnchor: 0.5, xAnchor: 0,
+          zIndex: 31
+        });
+        v2xOverlays.push(lblOv);
+      }
     });
   }
 

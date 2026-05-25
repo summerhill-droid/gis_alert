@@ -14,6 +14,8 @@ export type V2XMarker = {
   /** 마커 색상 결정용. */
   color: "green" | "red" | "grey";
   remainingSec?: number;
+  /** 교차로명(있으면 grey 마커 라벨로 사용). */
+  name?: string;
 };
 
 /**
@@ -42,16 +44,15 @@ export function useV2XSignals(): V2XMarker[] {
     refetchOnWindowFocus: false,
   });
 
-  // 가장 최근 신호 fetch 가 실패하면 stale 한 마커가 무한정 남지 않도록 즉시 비운다.
-  // (react-query 는 실패 시 직전 성공 data 를 유지하므로 명시적으로 처리해야 함.)
+  // 신호 fetch 가 실패했거나 비어 있어도 교차로 위치 데이터만으로 grey 마커를 표시.
+  // signals 없을 때 byId 가 비어 있으므로 자연스럽게 모든 교차로가 grey 로 폴백된다.
   const signalsErrored = signalsQ.isError;
 
   return useMemo<V2XMarker[]>(() => {
-    if (signalsErrored) return [];
     const intersections = intersectionsQ.data ?? [];
-    const signals = signalsQ.data ?? [];
-    if (!intersections.length || !signals.length) return [];
+    if (!intersections.length) return [];
 
+    const signals = signalsErrored ? [] : signalsQ.data ?? [];
     const byId = new Map<string, Signal>();
     for (const s of signals) byId.set(s.itstId, s);
 
@@ -61,17 +62,22 @@ export function useV2XSignals(): V2XMarker[] {
     const out: V2XMarker[] = [];
     for (const i of intersections) {
       if (seenItst.has(i.itstId)) continue;
-      const sig = byId.get(i.itstId);
-      if (!sig) continue;
       seenItst.add(i.itstId);
-      const color: V2XMarker["color"] =
-        sig.phase === "green" ? "green" : sig.phase === "red" ? "red" : "grey";
+      const sig = byId.get(i.itstId);
+      const color: V2XMarker["color"] = !sig
+        ? "grey"
+        : sig.phase === "green"
+        ? "green"
+        : sig.phase === "red"
+        ? "red"
+        : "grey";
       out.push({
         itstId: i.itstId,
         lat: i.lat,
         lng: i.lng,
         color,
-        remainingSec: sig.remainingSec,
+        remainingSec: sig?.remainingSec,
+        name: i.name,
       });
     }
     return out;
