@@ -130,15 +130,15 @@ function buildHtml(bg: string) {
      CustomOverlay 의 xAnchor:0.5 + yAnchor:1.0 로 라벨의 하단-중앙이 좌표에 정렬됨.
      핀(반경 7px) 위로 띄우기 위한 수직 갭만 margin-bottom 으로 확보. 수평 보정 금지. */
   .cw-label{
-    margin-bottom:12px;
-    background:rgba(11,16,32,0.78);
-    color:#F4F6FB;
+    margin-bottom:10px;
+    background:rgba(255,255,255,0.95);
+    color:#0B1020;
     padding:2px 7px;
     border-radius:8px;
-    border:1px solid rgba(255,255,255,0.1);
+    border:1px solid rgba(0,0,0,0.08);
     font:600 10.5px -apple-system,Inter,"Apple SD Gothic Neo",sans-serif;
     white-space:nowrap;
-    box-shadow:0 2px 6px rgba(0,0,0,0.4);
+    box-shadow:0 2px 5px rgba(0,0,0,0.25);
     pointer-events:none;
     letter-spacing:0.1px;
   }
@@ -324,8 +324,24 @@ function buildHtml(bg: string) {
         zIndex: 20
       });
       crosswalkOverlays.push(ov);
-      // 사양: CSV 핀은 회색 사각형만 — 교차로명 라벨은 표시하지 않음
-      // (실시간 신호가 있는 V2X 마커와 시각적으로 구분).
+
+      // 교차로명 라벨 — 핀 위쪽 중앙에 흰 배경 칩으로 표시.
+      // 데이터 파이프라인에서 이미 괄호 제거 + "-"/빈값은 빈 문자열로 정규화됨.
+      var name = (item.intersection || '').trim();
+      if (name && name !== '-') {
+        var lbl = document.createElement('div');
+        lbl.className = 'cw-label';
+        lbl.textContent = name;
+        var lblOv = new kakao.maps.CustomOverlay({
+          map: map,
+          position: pos,
+          content: lbl,
+          // 라벨 하단-중앙이 좌표에 정렬되도록 yAnchor:1.0, xAnchor:0.5.
+          yAnchor: 1.0, xAnchor: 0.5,
+          zIndex: 21
+        });
+        crosswalkOverlays.push(lblOv);
+      }
     });
   }
 
