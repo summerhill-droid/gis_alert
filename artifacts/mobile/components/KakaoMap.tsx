@@ -5,6 +5,7 @@ import { WebView, WebViewMessageEvent } from "react-native-webview";
 import { DANGER_ZONES } from "@/data/dangerZones";
 import { useColors } from "@/hooks/useColors";
 import { useProtection } from "@/contexts/ProtectionContext";
+import { consumeMapTarget, subscribeMapTarget } from "@/lib/mapTarget";
 // 빌드 스크립트(`scripts/src/buildCrosswalks.ts`)가 생성하는 컴팩트 튜플:
 // [id, gu, address, intersection, lat, lng] — 39k행. require()로 Metro 번들에 포함됨.
 import CROSSWALKS_RAW from "@/assets/crosswalks.json";
@@ -371,13 +372,19 @@ function buildHtml(bg: string) {
     map.setLevel(3);
     map.panTo(new kakao.maps.LatLng(lat, lng));
   };
+  // Crosswalks 탭에서 항목 탭 시 호출되는 외부 API.
+  window.centerMap = function(lat, lng){
+    if (!map) return;
+    map.setLevel(2);
+    map.panTo(new kakao.maps.LatLng(lat, lng));
+  };
 
   kakao.maps.load(init);
 </script>
 </body></html>`;
 }
 
-export function KakaoMap({ recenterKey }: { recenterKey: number }) {
+export function KakaoMap() {
   const colors = useColors();
   const webRef = useRef<WebView>(null);
   const html = useMemo(() => buildHtml(colors.background), [colors.background]);
@@ -419,12 +426,24 @@ export function KakaoMap({ recenterKey }: { recenterKey: number }) {
     );
   }, [position.lat, position.lng]);
 
+  // Crosswalks 탭에서 setMapTarget 으로 푸시한 좌표를 받아 지도 중앙으로 이동.
+  // 구독자는 ready 와 무관하게 등록되지만, runInWebview 는 ready 전엔 no-op.
+  // ready 직후 들어온 target 이 누락되지 않도록 pendingTargetRef 로 보관.
+  const pendingTargetRef = useRef<{ lat: number; lng: number } | null>(null);
   useEffect(() => {
-    if (!readyRef.current || recenterKey === 0) return;
-    runInWebview(
-      `window.recenter && window.recenter(${position.lat}, ${position.lng});`,
-    );
-  }, [recenterKey, position.lat, position.lng]);
+    const flush = (lat: number, lng: number) => {
+      if (!readyRef.current) {
+        pendingTargetRef.current = { lat, lng };
+        return;
+      }
+      runInWebview(`window.centerMap && window.centerMap(${lat}, ${lng});`);
+    };
+    const unsub = subscribeMapTarget((t) => flush(t.lat, t.lng));
+    // 구독 시점에 이미 대기 중인 target 이 있다면(다른 탭에서 먼저 setMapTarget) 즉시 처리.
+    const initial = consumeMapTarget();
+    if (initial) flush(initial.lat, initial.lng);
+    return unsub;
+  }, []);
 
   const handleReady = () => {
     readyRef.current = true;
