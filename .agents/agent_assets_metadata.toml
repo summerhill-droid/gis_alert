@@ -1,0 +1,8 @@
+uploads = []
+outputs = []
+
+[[generated]]
+id = "Aitst2xNnyVAUdfMbRfaX"
+uri = "file://artifacts/mobile/assets/images/icon.png"
+type = "image"
+title = "smombiealert icon"
