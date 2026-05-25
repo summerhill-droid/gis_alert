@@ -1,0 +1,343 @@
+<!DOCTYPE html>
+<html lang="ko">
+<head>
+  <meta charset="utf-8" />
+  <meta name="viewport" content="width=device-width,initial-scale=1,maximum-scale=1,user-scalable=no" />
+  <title>SmombieAlert · 실시간 횡단보도 신호</title>
+  <style>
+    *, *::before, *::after { box-sizing: border-box; }
+    html, body { margin: 0; padding: 0; width: 100%; height: 100%; background: #0B1020; color: #F4F6FB; font-family: -apple-system, "Apple SD Gothic Neo", "Noto Sans KR", sans-serif; }
+    #map { position: absolute; inset: 0; }
+
+    /* ─── 상단 상태 바 ─────────────────────────────── */
+    .topbar {
+      position: absolute; top: 12px; left: 12px; right: 12px;
+      display: flex; gap: 8px; align-items: stretch;
+      z-index: 20;
+    }
+    .brand {
+      flex: 1;
+      background: rgba(11, 16, 32, 0.85);
+      backdrop-filter: blur(14px); -webkit-backdrop-filter: blur(14px);
+      border: 1px solid #222B47; border-radius: 16px;
+      padding: 10px 14px; display: flex; flex-direction: column; gap: 4px;
+      box-shadow: 0 10px 30px rgba(0,0,0,0.35);
+    }
+    .brand .title { font-weight: 800; font-size: 15px; letter-spacing: 0.2px; }
+    .brand .title em { color: #FF3B5C; font-style: normal; }
+    .brand .meta { font-size: 11.5px; color: #8C97B5; display: flex; align-items: center; gap: 6px; }
+    .dot { width: 8px; height: 8px; border-radius: 50%; background: #22C58B; box-shadow: 0 0 0 0 rgba(34, 197, 139, 0.6); animation: pulse 1.6s infinite; }
+    @keyframes pulse { 0% { box-shadow: 0 0 0 0 rgba(34, 197, 139, 0.6); } 70% { box-shadow: 0 0 0 10px rgba(34, 197, 139, 0); } 100% { box-shadow: 0 0 0 0 rgba(34, 197, 139, 0); } }
+
+    .btn {
+      width: 46px; border-radius: 16px; border: 1px solid #222B47;
+      background: #1E263F; color: #F4F6FB; cursor: pointer;
+      font-size: 18px; display: flex; align-items: center; justify-content: center;
+    }
+    .btn:hover { background: #29335A; }
+
+    /* ─── 하단 패널 ─────────────────────────────── */
+    .sheet {
+      position: absolute; left: 12px; right: 12px; bottom: 12px;
+      max-height: 38vh;
+      background: rgba(11, 16, 32, 0.88);
+      backdrop-filter: blur(14px); -webkit-backdrop-filter: blur(14px);
+      border: 1px solid #222B47; border-radius: 20px;
+      padding: 12px 14px; z-index: 20; overflow: hidden;
+      display: flex; flex-direction: column; gap: 8px;
+      box-shadow: 0 12px 40px rgba(0,0,0,0.45);
+    }
+    .handle { width: 38px; height: 4px; border-radius: 2px; background: rgba(255,255,255,0.2); margin: 0 auto 4px; }
+    .stats { display: flex; gap: 8px; }
+    .stat { flex: 1; background: rgba(255,255,255,0.04); border-radius: 12px; padding: 8px 12px; }
+    .stat .l { font-size: 10.5px; color: #8C97B5; text-transform: uppercase; letter-spacing: 0.5px; }
+    .stat .v { font-size: 16px; font-weight: 700; margin-top: 2px; }
+    .stat.danger .v { color: #FF3B5C; }
+    .stat.safe .v { color: #22C58B; }
+    .list-head { display: flex; justify-content: space-between; align-items: end; padding: 0 2px; margin-top: 2px; }
+    .list-head h3 { margin: 0; font-size: 13.5px; }
+    .list-head span { font-size: 11px; color: #8C97B5; }
+    .list { overflow-y: auto; flex: 1 1 auto; }
+    .row { display: flex; align-items: center; gap: 10px; padding: 8px 4px; border-bottom: 1px solid rgba(255,255,255,0.05); }
+    .row:last-child { border-bottom: 0; }
+    .swatch { width: 28px; height: 28px; border-radius: 10px; display: flex; align-items: center; justify-content: center; font-size: 11px; font-weight: 800; color: #0B1020; }
+    .row .body { flex: 1; min-width: 0; }
+    .row .name { font-size: 13px; font-weight: 600; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+    .row .sub { font-size: 11px; color: #8C97B5; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+    .row .dist { font-size: 12.5px; font-weight: 700; white-space: nowrap; }
+
+    /* ─── 지도 위 cw-label 마커 ─────────────────────────────── */
+    .cw-label {
+      transform: translate(-50%, -120%);
+      padding: 4px 10px; border-radius: 999px;
+      font-size: 11px; font-weight: 700;
+      color: #0B1020; white-space: nowrap;
+      box-shadow: 0 4px 14px rgba(0,0,0,0.45);
+      border: 2px solid rgba(255,255,255,0.7);
+    }
+    .cw-label.danger  { background: #FF3B5C; color: #fff; border-color: rgba(255,255,255,0.6); }
+    .cw-label.caution { background: #FFB020; }
+    .cw-label.low     { background: #22C58B; color: #062018; }
+    .cw-label.muted   { background: rgba(140,151,181,0.85); color: #0B1020; }
+    .cw-dot {
+      transform: translate(-50%, -50%);
+      width: 14px; height: 14px; border-radius: 50%;
+      border: 2px solid #fff; box-shadow: 0 2px 8px rgba(0,0,0,0.5);
+    }
+    .cw-dot.danger  { background: #FF3B5C; }
+    .cw-dot.caution { background: #FFB020; }
+    .cw-dot.low     { background: #22C58B; }
+    .cw-dot.muted   { background: #8C97B5; }
+
+    .user-pulse {
+      width: 22px; height: 22px; border-radius: 50%;
+      background: #3B82F6; border: 3px solid #fff;
+      box-shadow: 0 0 0 0 rgba(59,130,246,0.6);
+      animation: userPulse 1.6s infinite;
+      transform: translate(-50%, -50%);
+    }
+    @keyframes userPulse {
+      0%   { box-shadow: 0 0 0 0 rgba(59,130,246,0.6); }
+      70%  { box-shadow: 0 0 0 18px rgba(59,130,246,0); }
+      100% { box-shadow: 0 0 0 0 rgba(59,130,246,0); }
+    }
+
+    .toast { position: absolute; bottom: 50vh; left: 50%; transform: translateX(-50%); background: rgba(255,59,92,0.95); color: #fff; padding: 10px 16px; border-radius: 999px; font-size: 13px; z-index: 30; opacity: 0; transition: opacity .25s; pointer-events: none; }
+    .toast.show { opacity: 1; }
+  </style>
+  <script src="https://dapi.kakao.com/v2/maps/sdk.js?appkey={{ kakao_appkey }}"></script>
+</head>
+<body>
+  <div id="map"></div>
+
+  <div class="topbar">
+    <div class="brand">
+      <div class="title">Smombie<em>Alert</em></div>
+      <div class="meta"><span class="dot" id="statusDot"></span><span id="statusText">위치 확인 중…</span></div>
+    </div>
+    <button class="btn" id="recenterBtn" title="내 위치로">⊕</button>
+    <button class="btn" id="refreshBtn" title="새로고침">↻</button>
+  </div>
+
+  <div class="sheet">
+    <div class="handle"></div>
+    <div class="stats">
+      <div class="stat"><div class="l">반경 500m</div><div class="v"><span id="countAll">0</span>개</div></div>
+      <div class="stat danger"><div class="l">신호 적색</div><div class="v"><span id="countRed">0</span>개</div></div>
+      <div class="stat safe"><div class="l">신호 녹색</div><div class="v"><span id="countGreen">0</span>개</div></div>
+    </div>
+    <div class="list-head">
+      <h3>주변 횡단보도</h3>
+      <span id="updatedAt">—</span>
+    </div>
+    <div class="list" id="listEl"></div>
+  </div>
+
+  <div class="toast" id="toast"></div>
+
+  <script>
+    // ─── 상태 ─────────────────────────────────────────
+    var state = {
+      user: { lat: 37.5665, lng: 126.978 },
+      hasGPS: false,
+      overlays: [],   // 지도 상에 떠 있는 마커/라벨 오버레이
+      userOverlay: null,
+      circle: null,
+      lastSigned: new Set(),  // 직전 폴링에서 적색이었던 itstId — 위험 진입 토스트용
+    };
+
+    // ─── Kakao 지도 초기화 ─────────────────────────────
+    var mapContainer = document.getElementById('map');
+    var map = new kakao.maps.Map(mapContainer, {
+      center: new kakao.maps.LatLng(state.user.lat, state.user.lng),
+      level: 3,
+      draggable: true,
+    });
+
+    // 500m 반경 가시화
+    state.circle = new kakao.maps.Circle({
+      map: map,
+      center: new kakao.maps.LatLng(state.user.lat, state.user.lng),
+      radius: 500,
+      strokeWeight: 1, strokeColor: '#3B82F6', strokeOpacity: 0.7, strokeStyle: 'dashed',
+      fillColor: '#3B82F6', fillOpacity: 0.04,
+    });
+
+    // 사용자 점
+    var userEl = document.createElement('div');
+    userEl.className = 'user-pulse';
+    state.userOverlay = new kakao.maps.CustomOverlay({
+      map: map,
+      position: new kakao.maps.LatLng(state.user.lat, state.user.lng),
+      content: userEl,
+      yAnchor: 0.5, xAnchor: 0.5, zIndex: 50,
+    });
+
+    // ─── 데이터 fetch + 마커 업데이트 ──────────────────
+    function clearOverlays() {
+      state.overlays.forEach(function (o) { o.setMap(null); });
+      state.overlays = [];
+    }
+
+    function buildLabel(item) {
+      var sig = item.signal;
+      var el = document.createElement('div');
+      el.className = 'cw-label ' + (sig ? item.severity : 'muted');
+      if (!sig) {
+        el.textContent = '정보 없음 · ' + (item.kind || item.gu || '횡단보도');
+      } else {
+        var phaseKo = sig.phase === 'green' ? '🟢 보행'
+                    : sig.phase === 'red'   ? '🔴 정지'
+                    : sig.phase === 'yellow'? '🟡 주의' : '⚪ 신호';
+        var remain = (sig.remainingSec !== null && sig.remainingSec !== undefined)
+                    ? ' · ' + Math.max(0, sig.remainingSec) + '초' : '';
+        var nameTag = item.itstName || '';
+        el.textContent = phaseKo + remain + (nameTag ? ' · ' + nameTag : '');
+      }
+      return { el: el, anchor: { y: 1.2, x: 0.5 } };
+    }
+
+    function renderItems(items) {
+      clearOverlays();
+      items.forEach(function (item) {
+        var lab = buildLabel(item);
+        var overlay = new kakao.maps.CustomOverlay({
+          map: map,
+          position: new kakao.maps.LatLng(item.lat, item.lng),
+          content: lab.el,
+          yAnchor: lab.anchor.y, xAnchor: lab.anchor.x,
+          zIndex: 20,
+        });
+        state.overlays.push(overlay);
+      });
+    }
+
+    function renderList(items) {
+      var el = document.getElementById('listEl');
+      if (!items.length) {
+        el.innerHTML = '<div style="padding:14px; color:#8C97B5; font-size:12.5px; text-align:center;">반경 500m 내 횡단보도가 없습니다</div>';
+        return;
+      }
+      el.innerHTML = items.slice(0, 30).map(function (item) {
+        var sig = item.signal;
+        var sw = '<div class="swatch" style="background:' + colorOf(item.severity) + '">' +
+                 (sig ? (sig.remainingSec != null ? sig.remainingSec : '–') : '?') + '</div>';
+        var sub = sig
+          ? (sig.phase === 'green' ? '🟢 보행 신호'
+            : sig.phase === 'red'   ? '🔴 정지 신호'
+            : sig.phase === 'yellow'? '🟡 주의' : '신호 데이터')
+          : '정보 없음 · ' + (item.kind || item.gu || '');
+        if (item.itstName) sub += ' · ' + item.itstName;
+        return '' +
+          '<div class="row">' + sw +
+            '<div class="body">' +
+              '<div class="name">' + escapeHtml(item.name || ('교차로 ' + item.id)) + '</div>' +
+              '<div class="sub">' + escapeHtml(sub) + '</div>' +
+            '</div>' +
+            '<div class="dist">' + formatDist(item.distance) + '</div>' +
+          '</div>';
+      }).join('');
+    }
+
+    function colorOf(sev) {
+      return sev === 'danger' ? '#FF3B5C'
+           : sev === 'caution' ? '#FFB020'
+           : sev === 'low' ? '#22C58B' : '#8C97B5';
+    }
+    function formatDist(m) {
+      if (m == null) return '';
+      return m < 1000 ? Math.round(m) + 'm' : (m / 1000).toFixed(1) + 'km';
+    }
+    function escapeHtml(s) {
+      return String(s).replace(/[&<>"']/g, function (c) {
+        return { '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[c];
+      });
+    }
+
+    function showToast(msg) {
+      var t = document.getElementById('toast');
+      t.textContent = msg;
+      t.classList.add('show');
+      clearTimeout(showToast._t);
+      showToast._t = setTimeout(function () { t.classList.remove('show'); }, 2200);
+    }
+
+    function detectDangerEntries(items) {
+      var currentReds = new Set();
+      items.forEach(function (i) {
+        if (i.signal && i.signal.phase === 'red' && i.distance < 60) {
+          currentReds.add(i.id);
+          if (!state.lastSigned.has(i.id)) {
+            showToast('⚠ 적색 신호 — ' + (i.name || '횡단보도') + ' ' + formatDist(i.distance));
+          }
+        }
+      });
+      state.lastSigned = currentReds;
+    }
+
+    var _inflight = false;
+    function refresh() {
+      if (_inflight) return Promise.resolve();   // 슬로우 네트워크에서 폴링 중첩 방지
+      _inflight = true;
+      var url = '/api/nearby?lat=' + state.user.lat + '&lng=' + state.user.lng + '&radius=500';
+      return fetch(url).then(function (r) { return r.json(); }).then(function (data) {
+        if (data.error) throw new Error(data.error);
+        renderItems(data.items);
+        renderList(data.items);
+        var red = data.items.filter(function (i) { return i.signal && i.signal.phase === 'red'; }).length;
+        var green = data.items.filter(function (i) { return i.signal && i.signal.phase === 'green'; }).length;
+        document.getElementById('countAll').textContent = data.count;
+        document.getElementById('countRed').textContent = red;
+        document.getElementById('countGreen').textContent = green;
+        var now = new Date();
+        document.getElementById('updatedAt').textContent =
+          now.toTimeString().slice(0, 8) + ' · 교차로 ' + data.stats.intersectionsLoaded + ' / 신호 ' + data.stats.signalsLoaded;
+        detectDangerEntries(data.items);
+      }).catch(function (err) {
+        document.getElementById('updatedAt').textContent = '오류: ' + err.message;
+      }).then(function () { _inflight = false; });
+    }
+
+    function setUserPosition(lat, lng, pan) {
+      state.user.lat = lat; state.user.lng = lng;
+      var p = new kakao.maps.LatLng(lat, lng);
+      state.userOverlay.setPosition(p);
+      state.circle.setPosition(p);
+      if (pan) map.panTo(p);
+    }
+
+    // ─── GPS ───────────────────────────────────────────
+    function startGeolocation() {
+      if (!navigator.geolocation) {
+        document.getElementById('statusText').textContent = '브라우저가 위치를 지원하지 않습니다 · 데모 위치 사용';
+        refresh();
+        setInterval(refresh, 2000);
+        return;
+      }
+      document.getElementById('statusText').textContent = '위치 확인 중…';
+      navigator.geolocation.getCurrentPosition(function (pos) {
+        state.hasGPS = true;
+        setUserPosition(pos.coords.latitude, pos.coords.longitude, true);
+        document.getElementById('statusText').textContent = 'GPS 추적 중 · 2초마다 갱신';
+        refresh();
+        navigator.geolocation.watchPosition(function (pos2) {
+          setUserPosition(pos2.coords.latitude, pos2.coords.longitude, false);
+        }, function () {}, { enableHighAccuracy: true, maximumAge: 1000 });
+        setInterval(refresh, 2000);
+      }, function () {
+        document.getElementById('statusText').textContent = '위치 권한 없음 · 데모 좌표(시청)';
+        refresh();
+        setInterval(refresh, 2000);
+      }, { enableHighAccuracy: true, timeout: 8000 });
+    }
+
+    document.getElementById('recenterBtn').onclick = function () {
+      map.setLevel(3);
+      map.panTo(new kakao.maps.LatLng(state.user.lat, state.user.lng));
+    };
+    document.getElementById('refreshBtn').onclick = refresh;
+
+    kakao.maps.load(startGeolocation);
+  </script>
+</body>
+</html>
