@@ -87,7 +87,7 @@ function buildHtml(bg: string) {
      흰색 배경 + 회색 테두리의 작은 원. */
   .cw-pin{
     width:10px;height:10px;border-radius:50%;
-    background:#FFFFFF;border:1.5px solid #999999;
+    background:transparent;border:1.5px solid #999999;
     box-shadow:0 1px 3px rgba(0,0,0,0.4);
     transition:transform .15s ease, box-shadow .15s ease;
     cursor:pointer;
