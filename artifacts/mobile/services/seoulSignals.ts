@@ -1,7 +1,8 @@
+import INTERSECTIONS_RAW from "@/assets/intersections.json";
+
 const BASE = "https://t-data.seoul.go.kr/apig/apiman-gateway/tapi";
 const KEY = "8408a984-5a57-40a2-9193-38c8873c040d";
 
-export const CROSSROAD_URL = `${BASE}/v2xCrossroadMapInformation/1.0?apikey=${KEY}`;
 export const SIGNAL_URL = `${BASE}/v2xSignalPhaseTimingFusionInformation/1.0?apikey=${KEY}`;
 
 export type Intersection = {
@@ -11,6 +12,19 @@ export type Intersection = {
   name?: string;
   raw: Record<string, unknown>;
 };
+
+// 교차로 위치는 더 이상 API 에서 받지 않는다 — 로컬 xlsx → JSON 빌드 산출물에서 로드.
+// 튜플 포맷: [itstId, name, lat, lng] (scripts/src/buildIntersections.ts 참고).
+type IntersectionTuple = [string, string, number, number];
+const INTERSECTIONS: Intersection[] = (INTERSECTIONS_RAW as IntersectionTuple[]).map(
+  ([itstId, name, lat, lng]) => ({
+    itstId,
+    name: name || undefined,
+    lat,
+    lng,
+    raw: {},
+  }),
+);
 
 export type Phase = "red" | "green" | "yellow" | "unknown";
 
@@ -73,8 +87,8 @@ function pickNum(r: Record<string, unknown>, ...keys: string[]): number | undefi
 }
 
 // Walk the JSON tree and pull out every plain object that looks like a
-// record (contains an itstId-shaped field). Some Seoul endpoints wrap data
-// several levels deep (header/body/items, response/result/rows, etc) and
+// signal record (contains an itstId-shaped field). Some Seoul endpoints wrap
+// data several levels deep (header/body/items, response/result/rows, etc) and
 // arrays may be heterogeneous, so we test each element individually.
 function hasItstId(r: Record<string, unknown>): boolean {
   return "itstId" in r || "ITST_ID" in r || "itst_id" in r;
@@ -98,43 +112,6 @@ function findRecords(data: unknown): Record<string, unknown>[] {
     }
   }
   return out;
-}
-
-function normalizeIntersection(r: Record<string, unknown>): Intersection | null {
-  const itstId = pickStr(r, "itstId", "ITST_ID", "itst_id");
-  const lat = pickNum(
-    r,
-    "mapCtpntLat",
-    "itstLat",
-    "lat",
-    "LAT",
-    "latitude",
-    "mapNodeLat",
-    "ctpntLat",
-    "mapCntrLat",
-  );
-  const lng = pickNum(
-    r,
-    "mapCtpntLng",
-    "itstLng",
-    "lng",
-    "LNG",
-    "lon",
-    "longitude",
-    "mapNodeLng",
-    "ctpntLng",
-    "mapCntrLng",
-  );
-  if (!itstId || lat === undefined || lng === undefined) return null;
-  // sanity check — Seoul roughly 37.4–37.7 lat, 126.7–127.2 lng
-  if (lat < 33 || lat > 39 || lng < 124 || lng > 132) return null;
-  return {
-    itstId,
-    lat,
-    lng,
-    name: pickStr(r, "itstNm", "itstName", "name", "crsrdNm"),
-    raw: r,
-  };
 }
 
 // 서울 V2X SPaT 응답의 표준 상태명 → phase.
@@ -244,9 +221,12 @@ async function fetchJson(url: string): Promise<unknown> {
   }
 }
 
-export async function fetchIntersections(): Promise<Intersection[]> {
-  const data = await fetchJson(CROSSROAD_URL);
-  return findRecords(data).map(normalizeIntersection).filter((x): x is Intersection => !!x);
+/**
+ * 교차로 위치 목록 — 로컬 xlsx 번들에서 즉시 반환.
+ * (예전 v2xCrossroadMapInformation API 호출을 대체)
+ */
+export function getIntersections(): Intersection[] {
+  return INTERSECTIONS;
 }
 
 export async function fetchSignals(): Promise<Signal[]> {

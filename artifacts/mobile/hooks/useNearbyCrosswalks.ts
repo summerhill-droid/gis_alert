@@ -2,8 +2,8 @@ import { useQuery } from "@tanstack/react-query";
 import { useMemo } from "react";
 
 import {
-  fetchIntersections,
   fetchSignals,
+  getIntersections,
   mergeAndFilter,
   type MergedCrosswalk,
 } from "@/services/seoulSignals";
@@ -19,13 +19,8 @@ export type NearbyState = {
 };
 
 export function useNearbyCrosswalks(origin: Origin, radius = 500): NearbyState {
-  const intersectionsQ = useQuery({
-    queryKey: ["seoul", "intersections"],
-    queryFn: fetchIntersections,
-    staleTime: 1000 * 60 * 60, // intersection geometry rarely changes
-    gcTime: 1000 * 60 * 60,
-    retry: 1,
-  });
+  // 교차로 위치는 로컬 xlsx 번들에서 즉시 로드.
+  const intersections = useMemo(() => getIntersections(), []);
 
   const signalsQ = useQuery({
     queryKey: ["seoul", "signals"],
@@ -37,18 +32,16 @@ export function useNearbyCrosswalks(origin: Origin, radius = 500): NearbyState {
 
   const data = useMemo(() => {
     if (!origin) return [];
-    const intersections = intersectionsQ.data ?? [];
     const signals = signalsQ.data ?? [];
     if (!intersections.length) return [];
     return mergeAndFilter(intersections, signals, origin, radius);
-  }, [origin, intersectionsQ.data, signalsQ.data, radius]);
+  }, [origin, intersections, signalsQ.data, radius]);
 
   return {
     data,
-    isLoading: intersectionsQ.isLoading,
-    hasIntersections: (intersectionsQ.data?.length ?? 0) > 0,
-    intersectionError:
-      intersectionsQ.error instanceof Error ? intersectionsQ.error.message : undefined,
+    isLoading: false,
+    hasIntersections: intersections.length > 0,
+    intersectionError: undefined,
     signalError: signalsQ.error instanceof Error ? signalsQ.error.message : undefined,
   };
 }

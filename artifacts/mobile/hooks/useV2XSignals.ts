@@ -2,8 +2,8 @@ import { useQuery } from "@tanstack/react-query";
 import { useMemo } from "react";
 
 import {
-  fetchIntersections,
   fetchSignals,
+  getIntersections,
   type Signal,
 } from "@/services/seoulSignals";
 
@@ -25,21 +25,8 @@ export type V2XMarker = {
  * - 교차로 위치는 거의 변하지 않으므로 1시간 캐시.
  */
 export function useV2XSignals(): V2XMarker[] {
-  const intersectionsQ = useQuery({
-    queryKey: ["seoul", "intersections"],
-    queryFn: fetchIntersections,
-    staleTime: 1000 * 60 * 60,
-    gcTime: 1000 * 60 * 60,
-    // 교차로 위치는 거의 변하지 않지만 첫 fetch 가 실패하면 마커가 영영
-    // 안 뜬다. 따라서 (a) 재시도 + (b) 데이터 비어있을 때만 30초 주기로
-    // 재시도해서 결국 한 번은 캐시에 채워 넣는다. 일단 채워지면
-    // staleTime 덕분에 추가 호출이 일어나지 않는다.
-    retry: 3,
-    retryDelay: (n) => Math.min(1000 * 2 ** n, 15_000),
-    refetchInterval: (q) => (q.state.data && q.state.data.length > 0 ? false : 30_000),
-    refetchIntervalInBackground: true,
-    refetchOnWindowFocus: false,
-  });
+  // 교차로 위치는 로컬 xlsx 번들에서 즉시 로드 — 더 이상 API 호출 없음.
+  const intersections = useMemo(() => getIntersections(), []);
 
   const signalsQ = useQuery({
     queryKey: ["seoul", "signals"],
@@ -56,7 +43,6 @@ export function useV2XSignals(): V2XMarker[] {
   const signalsErrored = signalsQ.isError;
 
   return useMemo<V2XMarker[]>(() => {
-    const intersections = intersectionsQ.data ?? [];
     if (!intersections.length) return [];
 
     const signals = signalsErrored ? [] : signalsQ.data ?? [];
@@ -88,5 +74,5 @@ export function useV2XSignals(): V2XMarker[] {
       });
     }
     return out;
-  }, [intersectionsQ.data, signalsQ.data, signalsErrored]);
+  }, [intersections, signalsQ.data, signalsErrored]);
 }
