@@ -107,20 +107,24 @@ function buildHtml(bg: string) {
     transform:translate(-50%,-110%);
   }
   /* Crosswalks 탭에서 선택된 핀을 강조하는 빨간 물방울(teardrop) 마커.
-     일반 cw-pin 과 시각적으로 확실히 구분되도록 SVG 로 그린다. */
+     일반 cw-pin 과 시각적으로 확실히 구분되도록 SVG 로 그린다.
+     위치 정렬은 Kakao CustomOverlay 의 xAnchor:0.5 / yAnchor:1.0 에 일임.
+     CSS transform 으로 이중 보정하지 않는다 (그러면 좌표에서 어긋남). */
   .cw-highlight{
-    transform:translate(-50%,-100%);
     pointer-events:none;
     filter:drop-shadow(0 4px 8px rgba(0,0,0,0.55));
     animation:hl-bounce 1.4s ease-in-out infinite;
+    transform-origin:50% 100%;
   }
   @keyframes hl-bounce{
-    0%,100%{transform:translate(-50%,-100%);}
-    50%{transform:translate(-50%,-108%);}
+    0%,100%{transform:translateY(0);}
+    50%{transform:translateY(-4px);}
   }
-  /* 핀 위쪽에 떠 있는 교차로명 라벨 */
+  /* 핀 위쪽에 떠 있는 교차로명 라벨.
+     수평 중앙 정렬은 CustomOverlay 의 xAnchor:0.5 가 담당하고,
+     CSS 에서는 핀 위쪽으로의 수직 오프셋만 처리. */
   .cw-label{
-    transform:translate(-50%,-180%);
+    transform:translateY(-22px);
     background:rgba(11,16,32,0.78);
     color:#F4F6FB;
     padding:2px 7px;
