@@ -5,8 +5,57 @@ import { WebView, WebViewMessageEvent } from "react-native-webview";
 import { DANGER_ZONES } from "@/data/dangerZones";
 import { useColors } from "@/hooks/useColors";
 import { useProtection } from "@/contexts/ProtectionContext";
+// 빌드 스크립트(`scripts/src/buildCrosswalks.ts`)가 생성하는 컴팩트 포맷:
+// [id, name, lat, lng][] — 39k행 ≈ 3MB. require()로 Metro 번들에 포함됨.
+import CROSSWALKS_RAW from "@/assets/crosswalks.json";
 
 const KAKAO_KEY = "f24b3e12e3246e647e222f62c534115a";
+const NEARBY_RADIUS_M = 500;
+
+type Crosswalk = { id: string; name: string; lat: number; lng: number };
+const CROSSWALKS: Crosswalk[] = (
+  CROSSWALKS_RAW as Array<[string, string, number, number]>
+).map(([id, name, lat, lng]) => ({ id, name, lat, lng }));
+
+/** 두 좌표 간 거리(m). */
+function haversineMeters(
+  lat1: number,
+  lng1: number,
+  lat2: number,
+  lng2: number,
+): number {
+  const R = 6_371_000;
+  const toRad = (d: number) => (d * Math.PI) / 180;
+  const dLat = toRad(lat2 - lat1);
+  const dLng = toRad(lng2 - lng1);
+  const a =
+    Math.sin(dLat / 2) ** 2 +
+    Math.cos(toRad(lat1)) * Math.cos(toRad(lat2)) * Math.sin(dLng / 2) ** 2;
+  return 2 * R * Math.asin(Math.sqrt(a));
+}
+
+/** 1차 bbox 프리필터로 39k → 수십개 수준으로 좁힌 뒤 haversine 으로 확정. */
+function findNearby(
+  list: Crosswalk[],
+  lat: number,
+  lng: number,
+  radiusM: number,
+): Array<Crosswalk & { distance: number }> {
+  const dLat = radiusM / 111_000;
+  const dLng = radiusM / (111_000 * Math.max(Math.cos((lat * Math.PI) / 180), 0.01));
+  const loLat = lat - dLat;
+  const hiLat = lat + dLat;
+  const loLng = lng - dLng;
+  const hiLng = lng + dLng;
+  const out: Array<Crosswalk & { distance: number }> = [];
+  for (const c of list) {
+    if (c.lat < loLat || c.lat > hiLat || c.lng < loLng || c.lng > hiLng) continue;
+    const d = haversineMeters(lat, lng, c.lat, c.lng);
+    if (d <= radiusM) out.push({ ...c, distance: d });
+  }
+  out.sort((a, b) => a.distance - b.distance);
+  return out;
+}
 
 function buildHtml(bg: string) {
   const zones = JSON.stringify(DANGER_ZONES);
@@ -26,14 +75,49 @@ function buildHtml(bg: string) {
     70%{box-shadow:0 0 0 18px rgba(59,130,246,0);}
     100%{box-shadow:0 0 0 0 rgba(59,130,246,0);}
   }
+  /* 횡단보도 핀 — 길게 눌렀을 때 살짝 커지도록 transition */
+  .cw-pin{
+    width:14px;height:14px;border-radius:50%;
+    background:#22C58B;border:2px solid #fff;
+    box-shadow:0 2px 6px rgba(0,0,0,0.5);
+    transform:translate(-50%,-50%);
+    transition:transform .15s ease, box-shadow .15s ease;
+    cursor:pointer;
+    touch-action:none;
+    -webkit-user-select:none;user-select:none;
+  }
+  .cw-pin.pressing{
+    transform:translate(-50%,-50%) scale(1.6);
+    box-shadow:0 4px 12px rgba(34,197,139,0.6);
+  }
+  .cw-popup{
+    transform:translate(-50%,-115%);
+    background:rgba(11,16,32,0.95);
+    color:#F4F6FB;
+    padding:8px 12px;
+    border-radius:12px;
+    border:1px solid rgba(255,255,255,0.12);
+    font:600 12px -apple-system,Inter,"Apple SD Gothic Neo",sans-serif;
+    white-space:nowrap;
+    box-shadow:0 8px 24px rgba(0,0,0,0.5);
+    pointer-events:none;
+  }
+  .cw-popup .name{font-size:12.5px;}
+  .cw-popup .dist{font-size:11px;color:#8C97B5;font-weight:500;margin-top:2px;}
 </style>
 <script src="https://dapi.kakao.com/v2/maps/sdk.js?appkey=${KAKAO_KEY}"></script>
 </head><body>
 <div id="map"></div>
 <script>
   var ZONES = ${zones};
-  var map, userOverlay, userCircle;
+  var map, userOverlay;
   var sevColor = { 1:'#FFB020', 2:'#FF7A1A', 3:'#FF3B5C' };
+
+  // 횡단보도 핀 상태
+  var crosswalkOverlays = [];   // CustomOverlay 인스턴스 목록
+  var popupOverlay = null;
+  var popupHideTimer = null;
+  var userLat = 37.5665, userLng = 126.978;
 
   function post(msg){
     if (window.ReactNativeWebView) {
@@ -43,7 +127,7 @@ function buildHtml(bg: string) {
 
   function init(){
     map = new kakao.maps.Map(document.getElementById('map'), {
-      center: new kakao.maps.LatLng(37.5665, 126.978),
+      center: new kakao.maps.LatLng(userLat, userLng),
       level: 3,
       draggable: true
     });
@@ -77,20 +161,156 @@ function buildHtml(bg: string) {
     dot.className = 'pulse';
     userOverlay = new kakao.maps.CustomOverlay({
       map: map,
-      position: new kakao.maps.LatLng(37.5665, 126.978),
+      position: new kakao.maps.LatLng(userLat, userLng),
       content: dot,
       yAnchor: 0.5, xAnchor: 0.5,
       zIndex: 5
     });
 
+    // 지도 다른 곳을 누르면 팝업 닫기
+    kakao.maps.event.addListener(map, 'click', hidePopup);
+    kakao.maps.event.addListener(map, 'dragstart', hidePopup);
+
+    // 네이티브: WebView → RN onMessage. 웹: iframe → 부모 window.postMessage.
     post({type:'ready'});
+    try { window.parent && window.parent.postMessage({ __kakaomap: 'ready' }, '*'); } catch(e){}
   }
 
-  window.setUser = function(lat, lng, follow){
+  /* ───────── 거리 계산 ───────── */
+  function haversine(lat1, lng1, lat2, lng2){
+    var R = 6371000;
+    var toRad = function(d){ return d * Math.PI / 180; };
+    var dLat = toRad(lat2 - lat1);
+    var dLng = toRad(lng2 - lng1);
+    var a = Math.sin(dLat/2)*Math.sin(dLat/2) +
+            Math.cos(toRad(lat1))*Math.cos(toRad(lat2))*Math.sin(dLng/2)*Math.sin(dLng/2);
+    return 2 * R * Math.asin(Math.sqrt(a));
+  }
+  function formatDist(m){
+    if (m == null) return '';
+    return m < 1000 ? Math.round(m) + 'm' : (m/1000).toFixed(1) + 'km';
+  }
+
+  /* ───────── 팝업 ───────── */
+  function showPopup(item, lat, lng){
+    hidePopup();
+    var dist = haversine(userLat, userLng, lat, lng);
+    var el = document.createElement('div');
+    el.className = 'cw-popup';
+    el.innerHTML =
+      '<div class="name">' + escapeHtml(item.name || item.id) + '</div>' +
+      '<div class="dist">' + formatDist(dist) + ' away · ID ' + escapeHtml(String(item.id)) + '</div>';
+    popupOverlay = new kakao.maps.CustomOverlay({
+      map: map,
+      position: new kakao.maps.LatLng(lat, lng),
+      content: el,
+      yAnchor: 1.0, xAnchor: 0.5,
+      zIndex: 80
+    });
+    clearTimeout(popupHideTimer);
+    popupHideTimer = setTimeout(hidePopup, 3500);
+  }
+  function hidePopup(){
+    if (popupOverlay) { popupOverlay.setMap(null); popupOverlay = null; }
+    clearTimeout(popupHideTimer);
+  }
+  function escapeHtml(s){
+    return String(s).replace(/[&<>"']/g, function(c){
+      return {'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[c];
+    });
+  }
+
+  /* ───────── 길게 누르기 인식 (터치 + 마우스) ───────── */
+  var LONG_PRESS_MS = 450;
+  var MOVE_TOLERANCE_PX = 8;
+  function attachLongPress(el, onLongPress){
+    var pressTimer = null;
+    var startX = 0, startY = 0;
+    var armed = false;
+
+    function start(x, y){
+      armed = true;
+      startX = x; startY = y;
+      el.classList.add('pressing');
+      clearTimeout(pressTimer);
+      pressTimer = setTimeout(function(){
+        if (!armed) return;
+        armed = false;
+        onLongPress();
+      }, LONG_PRESS_MS);
+    }
+    function move(x, y){
+      if (!armed) return;
+      if (Math.abs(x - startX) > MOVE_TOLERANCE_PX ||
+          Math.abs(y - startY) > MOVE_TOLERANCE_PX) {
+        cancel();
+      }
+    }
+    function cancel(){
+      armed = false;
+      clearTimeout(pressTimer);
+      el.classList.remove('pressing');
+    }
+
+    el.addEventListener('touchstart', function(e){
+      var t = e.touches[0]; start(t.clientX, t.clientY);
+      e.stopPropagation();
+    }, { passive: true });
+    el.addEventListener('touchmove', function(e){
+      var t = e.touches[0]; move(t.clientX, t.clientY);
+    }, { passive: true });
+    el.addEventListener('touchend', cancel);
+    el.addEventListener('touchcancel', cancel);
+
+    el.addEventListener('mousedown', function(e){
+      start(e.clientX, e.clientY); e.stopPropagation();
+    });
+    el.addEventListener('mousemove', function(e){ move(e.clientX, e.clientY); });
+    el.addEventListener('mouseup', cancel);
+    el.addEventListener('mouseleave', cancel);
+  }
+
+  /* ───────── 횡단보도 핀 렌더 ───────── */
+  function clearCrosswalks(){
+    crosswalkOverlays.forEach(function(o){ o.setMap(null); });
+    crosswalkOverlays = [];
+  }
+  function renderCrosswalks(items){
+    clearCrosswalks();
+    items.forEach(function(item){
+      var el = document.createElement('div');
+      el.className = 'cw-pin';
+      // 짧게 탭한 경우엔 팝업을 띄우지 않음 — 길게 눌렀을 때만.
+      attachLongPress(el, function(){
+        showPopup(item, item.lat, item.lng);
+      });
+      var ov = new kakao.maps.CustomOverlay({
+        map: map,
+        position: new kakao.maps.LatLng(item.lat, item.lng),
+        content: el,
+        yAnchor: 0.5, xAnchor: 0.5,
+        zIndex: 20
+      });
+      crosswalkOverlays.push(ov);
+    });
+  }
+
+  /* ───────── 외부에 노출되는 API ───────── */
+  // 사양에 따라 window.updateLocation(lat, lng) 시그니처를 명시적으로 노출.
+  // 기존 호출부 호환을 위해 setUser 도 alias 로 유지.
+  window.updateLocation = function(lat, lng, follow){
+    userLat = lat; userLng = lng;
     if (!userOverlay) return;
     var p = new kakao.maps.LatLng(lat, lng);
     userOverlay.setPosition(p);
     if (follow) map.panTo(p);
+  };
+  window.setUser = window.updateLocation;
+
+  // RN 쪽에서 500m 필터링한 결과를 매번 push.
+  window.updateCrosswalks = function(items){
+    if (!map) return;
+    renderCrosswalks(items || []);
   };
 
   window.recenter = function(lat, lng){
@@ -110,37 +330,89 @@ export function KakaoMap({ recenterKey }: { recenterKey: number }) {
   const html = useMemo(() => buildHtml(colors.background), [colors.background]);
   const { position } = useProtection();
   const readyRef = useRef(false);
+  const iframeRef = useRef<HTMLIFrameElement | null>(null);
 
+  /** WebView(네이티브) + iframe(웹) 양쪽에 동일 스크립트를 주입. */
+  const runInWebview = (js: string) => {
+    if (Platform.OS === "web") {
+      const w = iframeRef.current?.contentWindow as
+        | (Window & { eval?: (s: string) => unknown })
+        | undefined;
+      try {
+        // eslint-disable-next-line @typescript-eslint/no-explicit-any
+        (w as any)?.eval?.(js);
+      } catch {
+        // iframe 미준비 등은 무시
+      }
+    } else {
+      webRef.current?.injectJavaScript(js + " true;");
+    }
+  };
+
+  // 사용자 위치가 바뀔 때마다 (1) 위치를 WebView에 푸시, (2) 500m 이내 핀 새로 렌더.
   useEffect(() => {
     if (!readyRef.current) return;
-    webRef.current?.injectJavaScript(
-      `window.setUser && window.setUser(${position.lat}, ${position.lng}, false); true;`,
+    const nearby = findNearby(
+      CROSSWALKS,
+      position.lat,
+      position.lng,
+      NEARBY_RADIUS_M,
+    );
+    // 너무 많이 보내면 DOM 부담 → 최대 200개로 캡.
+    const capped = nearby.slice(0, 200);
+    runInWebview(
+      `window.updateLocation && window.updateLocation(${position.lat}, ${position.lng}, false);` +
+        `window.updateCrosswalks && window.updateCrosswalks(${JSON.stringify(capped)});`,
     );
   }, [position.lat, position.lng]);
 
   useEffect(() => {
     if (!readyRef.current || recenterKey === 0) return;
-    webRef.current?.injectJavaScript(
-      `window.recenter && window.recenter(${position.lat}, ${position.lng}); true;`,
+    runInWebview(
+      `window.recenter && window.recenter(${position.lat}, ${position.lng});`,
     );
   }, [recenterKey, position.lat, position.lng]);
+
+  const handleReady = () => {
+    readyRef.current = true;
+    const nearby = findNearby(
+      CROSSWALKS,
+      position.lat,
+      position.lng,
+      NEARBY_RADIUS_M,
+    ).slice(0, 200);
+    runInWebview(
+      `window.updateLocation && window.updateLocation(${position.lat}, ${position.lng}, true);` +
+        `window.updateCrosswalks && window.updateCrosswalks(${JSON.stringify(nearby)});`,
+    );
+  };
 
   const onMessage = (e: WebViewMessageEvent) => {
     try {
       const data = JSON.parse(e.nativeEvent.data);
-      if (data.type === "ready") {
-        readyRef.current = true;
-        webRef.current?.injectJavaScript(
-          `window.setUser && window.setUser(${position.lat}, ${position.lng}, true); true;`,
-        );
-      }
+      if (data.type === "ready") handleReady();
     } catch {}
   };
+
+  // 웹: iframe 내부에서 init() 이 완료되면 parent.postMessage({__kakaomap:'ready'}) 를 보낸다.
+  // setTimeout 대신 이 이벤트를 기다려야 Kakao SDK 가 늦게 로드되는 환경에서 첫 location/pins 가 유실되지 않음.
+  useEffect(() => {
+    if (Platform.OS !== "web") return;
+    const onMsg = (e: MessageEvent) => {
+      if (e?.data && (e.data as { __kakaomap?: string }).__kakaomap === "ready") {
+        handleReady();
+      }
+    };
+    window.addEventListener("message", onMsg);
+    return () => window.removeEventListener("message", onMsg);
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, []);
 
   if (Platform.OS === "web") {
     return (
       <View style={[StyleSheet.absoluteFill, { backgroundColor: colors.background }]}>
         <iframe
+          ref={iframeRef}
           title="kakao-map"
           srcDoc={html}
           style={{ border: 0, width: "100%", height: "100%" }}
