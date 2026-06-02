@@ -1,115 +1,188 @@
 import { Feather } from "@expo/vector-icons";
-import React, { useEffect } from "react";
+import * as Haptics from "expo-haptics";
+import React, { useEffect, useRef } from "react";
 import { Platform, Pressable, StyleSheet, Text, View } from "react-native";
-import Animated, {
-  Easing,
-  useAnimatedStyle,
-  useSharedValue,
-  withRepeat,
-  withSequence,
-  withTiming,
-} from "react-native-reanimated";
 
-import { DANGER_ICON, DANGER_LABELS } from "@/data/dangerZones";
 import { useColors } from "@/hooks/useColors";
-import { useProtection } from "@/contexts/ProtectionContext";
+import { useSmartAlert } from "@/hooks/useSmartAlert";
+import {
+  getBehaviorLabelKo,
+  getSignalLabelKo,
+} from "@/services/alertLogic";
+
+function getLevelStyle(level: string, colors: ReturnType<typeof useColors>) {
+  if (level === "위험") {
+    return {
+      color: "#E53935",
+      bg: "rgba(229,57,53,0.14)",
+      border: "#E53935",
+      icon: "alert-octagon" as const,
+    };
+  }
+
+  if (level === "경고") {
+    return {
+      color: "#FF8A00",
+      bg: "rgba(255,138,0,0.16)",
+      border: "#FF8A00",
+      icon: "alert-triangle" as const,
+    };
+  }
+
+  if (level === "주의") {
+    return {
+      color: colors.warning,
+      bg: "rgba(255,193,7,0.16)",
+      border: colors.warning,
+      icon: "info" as const,
+    };
+  }
+
+  return {
+    color: colors.mutedForeground,
+    bg: "rgba(128,128,128,0.12)",
+    border: colors.border,
+    icon: "check-circle" as const,
+  };
+}
 
 export function AlertOverlay() {
   const colors = useColors();
-  const { activeAlert, dismissAlert } = useProtection();
+  const alert = useSmartAlert();
 
-  const pulse = useSharedValue(0);
-  const slide = useSharedValue(0);
+  const [dismissedKey, setDismissedKey] = React.useState<string | null>(null);
+  const lastHapticKeyRef = useRef<string | null>(null);
+
+  const levelStyle = getLevelStyle(alert.level, colors);
+
+  const alertKey = `${alert.level}-${Math.round(
+    alert.distanceM ?? 9999,
+  )}-${alert.behavior}-${alert.signalState}-${alert.remainingSec ?? "none"}`;
+
+  const visible = alert.level !== "OFF" && dismissedKey !== alertKey;
 
   useEffect(() => {
-    if (activeAlert) {
-      slide.value = withTiming(1, { duration: 320, easing: Easing.out(Easing.cubic) });
-      pulse.value = withRepeat(
-        withSequence(
-          withTiming(1, { duration: 700, easing: Easing.inOut(Easing.quad) }),
-          withTiming(0, { duration: 700, easing: Easing.inOut(Easing.quad) }),
-        ),
-        -1,
-        false,
-      );
-    } else {
-      slide.value = withTiming(0, { duration: 220 });
-      pulse.value = 0;
+    if (alert.level === "OFF") {
+      setDismissedKey(null);
+      lastHapticKeyRef.current = null;
     }
-  }, [activeAlert, slide, pulse]);
+  }, [alert.level]);
 
-  const cardStyle = useAnimatedStyle(() => ({
-    transform: [
-      { translateY: 30 * (1 - slide.value) },
-      { scale: 0.96 + 0.04 * slide.value },
-    ],
-    opacity: slide.value,
-  }));
+  useEffect(() => {
+    if (!visible) return;
 
-  const ringStyle = useAnimatedStyle(() => ({
-    opacity: 0.25 + 0.4 * pulse.value,
-    transform: [{ scale: 1 + 0.08 * pulse.value }],
-  }));
+    if (Platform.OS !== "web" && lastHapticKeyRef.current !== alertKey) {
+      lastHapticKeyRef.current = alertKey;
 
-  if (!activeAlert) return null;
+      const feedbackType =
+        alert.level === "위험"
+          ? Haptics.NotificationFeedbackType.Error
+          : Haptics.NotificationFeedbackType.Warning;
 
-  const iconName = DANGER_ICON[activeAlert.kind] as keyof typeof Feather.glyphMap;
+      Haptics.notificationAsync(feedbackType).catch(() => {});
+    }
+  }, [visible, alert.level, alertKey]);
+
+  if (!visible) return null;
+
+  const distanceText =
+    typeof alert.distanceM === "number"
+      ? `${Math.round(alert.distanceM)}m`
+      : "거리 확인 중";
+
+  const remainingText =
+    typeof alert.remainingSec === "number"
+      ? `잔여 ${alert.remainingSec}초`
+      : "잔여초 없음";
 
   return (
     <View pointerEvents="box-none" style={styles.wrap}>
-      <View pointerEvents="none" style={[StyleSheet.absoluteFill, { backgroundColor: colors.overlay }]} />
-      <Animated.View
+      <View
+        pointerEvents="none"
         style={[
-          styles.card,
-          cardStyle,
+          StyleSheet.absoluteFill,
+          {
+            backgroundColor:
+              alert.level === "위험"
+                ? "rgba(0,0,0,0.45)"
+                : "rgba(0,0,0,0.25)",
+          },
+        ]}
+      />
+
+      <View
+        style={[
+          styles.popup,
           {
             backgroundColor: colors.card,
-            borderColor: colors.danger,
-            borderRadius: colors.radius + 6,
+            borderColor: levelStyle.border,
+            borderRadius: colors.radius + 8,
           },
         ]}
       >
-        <View style={styles.iconWrap}>
-          <Animated.View
+        <View style={styles.top}>
+          <View
             style={[
-              styles.iconRing,
-              ringStyle,
-              { borderColor: colors.danger },
+              styles.iconCircle,
+              {
+                backgroundColor: levelStyle.bg,
+                borderColor: levelStyle.border,
+              },
             ]}
-          />
-          <View style={[styles.iconCore, { backgroundColor: colors.danger }]}>
-            <Feather name={iconName} size={28} color={colors.primaryForeground} />
+          >
+            <Feather name={levelStyle.icon} size={30} color={levelStyle.color} />
+          </View>
+
+          <View
+            style={[
+              styles.levelBadge,
+              {
+                backgroundColor: levelStyle.bg,
+                borderColor: levelStyle.border,
+              },
+            ]}
+          >
+            <Text style={[styles.levelText, { color: levelStyle.color }]}>
+              {alert.level}
+            </Text>
           </View>
         </View>
 
-        <Text style={[styles.eyebrow, { color: colors.danger }]}>위험 구역 진입</Text>
-        <Text style={[styles.title, { color: colors.foreground }]}>{activeAlert.name}</Text>
-        <Text style={[styles.kind, { color: colors.mutedForeground }]}>
-          {DANGER_LABELS[activeAlert.kind]} · 반경 {activeAlert.radius}m
+        <Text style={[styles.title, { color: colors.foreground }]}>
+          {alert.title}
         </Text>
-        <Text style={[styles.note, { color: colors.foreground }]}>{activeAlert.note}</Text>
 
-        <View style={styles.advice}>
-          <Feather name="eye" size={16} color={colors.accent} />
-          <Text style={[styles.adviceText, { color: colors.foreground }]}>
-            화면에서 눈을 떼고 전방을 확인하세요
+        <Text style={[styles.message, { color: colors.foreground }]}>
+          {alert.message}
+        </Text>
+
+        <View style={styles.infoBox}>
+          <Text style={[styles.infoText, { color: colors.mutedForeground }]}>
+            {alert.crosswalkName ?? "전방 횡단보도"} · {distanceText}
+          </Text>
+
+          <Text style={[styles.infoText, { color: colors.mutedForeground }]}>
+            {getBehaviorLabelKo(alert.behavior)} ·{" "}
+            {getSignalLabelKo(alert.signalState)} · {remainingText}
           </Text>
         </View>
 
         <Pressable
-          onPress={dismissAlert}
+          onPress={() => setDismissedKey(alertKey)}
           style={({ pressed }) => [
-            styles.btn,
+            styles.button,
             {
-              backgroundColor: colors.danger,
+              backgroundColor: levelStyle.color,
               borderRadius: colors.radius,
               opacity: pressed ? 0.85 : 1,
             },
           ]}
         >
-          <Text style={[styles.btnText, { color: colors.primaryForeground }]}>확인했어요</Text>
+          <Text style={[styles.buttonText, { color: "#FFFFFF" }]}>
+            확인했어요
+          </Text>
         </Pressable>
-      </Animated.View>
+      </View>
     </View>
   );
 }
@@ -120,91 +193,87 @@ const styles = StyleSheet.create({
     alignItems: "center",
     justifyContent: "center",
     paddingHorizontal: 24,
-    zIndex: 50,
+    zIndex: 100,
   },
-  card: {
+  popup: {
     width: "100%",
-    maxWidth: 380,
-    borderWidth: 1.5,
-    padding: 24,
+    maxWidth: 360,
+    padding: 22,
+    borderWidth: 2,
     alignItems: "center",
     ...Platform.select({
       ios: {
         shadowColor: "#000",
-        shadowOpacity: 0.4,
-        shadowRadius: 24,
+        shadowOpacity: 0.35,
+        shadowRadius: 22,
         shadowOffset: { width: 0, height: 12 },
       },
-      android: { elevation: 12 },
+      android: {
+        elevation: 14,
+      },
       default: {},
     }),
   },
-  iconWrap: {
-    width: 96,
-    height: 96,
+  top: {
+    width: "100%",
+    flexDirection: "row",
+    justifyContent: "space-between",
     alignItems: "center",
-    justifyContent: "center",
-    marginBottom: 16,
+    marginBottom: 14,
   },
-  iconRing: {
-    ...StyleSheet.absoluteFillObject,
-    borderRadius: 48,
-    borderWidth: 3,
-  },
-  iconCore: {
-    width: 72,
-    height: 72,
-    borderRadius: 36,
+  iconCircle: {
+    width: 64,
+    height: 64,
+    borderRadius: 32,
+    borderWidth: 1.5,
     alignItems: "center",
     justifyContent: "center",
   },
-  eyebrow: {
-    fontSize: 12,
-    letterSpacing: 1.4,
+  levelBadge: {
+    paddingHorizontal: 12,
+    paddingVertical: 6,
+    borderRadius: 999,
+    borderWidth: 1,
+  },
+  levelText: {
+    fontSize: 14,
     fontFamily: "Inter_700Bold",
-    textTransform: "uppercase",
-    marginBottom: 6,
   },
   title: {
-    fontSize: 24,
+    fontSize: 22,
     fontFamily: "Inter_700Bold",
     textAlign: "center",
+    marginBottom: 10,
   },
-  kind: {
-    marginTop: 6,
-    fontSize: 13,
-    fontFamily: "Inter_500Medium",
-  },
-  note: {
-    marginTop: 14,
-    fontSize: 15,
-    lineHeight: 22,
+  message: {
+    fontSize: 16,
+    lineHeight: 23,
+    fontFamily: "Inter_600SemiBold",
     textAlign: "center",
-    fontFamily: "Inter_400Regular",
   },
-  advice: {
-    flexDirection: "row",
-    alignItems: "center",
-    gap: 8,
-    marginTop: 18,
-    paddingHorizontal: 14,
+  infoBox: {
+    width: "100%",
+    marginTop: 16,
     paddingVertical: 10,
-    borderRadius: 999,
-    backgroundColor: "rgba(255,176,32,0.12)",
+    paddingHorizontal: 12,
+    borderRadius: 12,
+    backgroundColor: "rgba(128,128,128,0.12)",
+    gap: 4,
   },
-  adviceText: {
-    fontSize: 13,
+  infoText: {
+    fontSize: 12,
+    lineHeight: 17,
     fontFamily: "Inter_500Medium",
+    textAlign: "center",
   },
-  btn: {
-    marginTop: 22,
-    alignSelf: "stretch",
+  button: {
+    width: "100%",
+    marginTop: 18,
     paddingVertical: 14,
     alignItems: "center",
   },
-  btnText: {
+  buttonText: {
     fontSize: 15,
-    fontFamily: "Inter_600SemiBold",
-    letterSpacing: 0.3,
+    fontFamily: "Inter_700Bold",
   },
 });

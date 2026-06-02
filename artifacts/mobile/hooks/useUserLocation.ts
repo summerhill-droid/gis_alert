@@ -1,8 +1,14 @@
 import * as Location from "expo-location";
 import { useEffect, useRef, useState } from "react";
 
+export type LocationPosition = {
+  lat: number;
+  lng: number;
+  heading?: number | null;
+};
+
 export type LocationState = {
-  position: { lat: number; lng: number } | null;
+  position: LocationPosition | null;
   status: "pending" | "granted" | "denied" | "error" | "simulated";
   error?: string;
 };
@@ -78,6 +84,12 @@ export function useUserLocation(): LocationState {
           position: {
             lat: initial.coords.latitude,
             lng: initial.coords.longitude,
+            heading:
+              typeof initial.coords.heading === "number" &&
+              Number.isFinite(initial.coords.heading) &&
+              initial.coords.heading >= 0
+                ? initial.coords.heading
+                : null,
           },
           status: "granted",
         });
@@ -92,6 +104,12 @@ export function useUserLocation(): LocationState {
               position: {
                 lat: loc.coords.latitude,
                 lng: loc.coords.longitude,
+                heading:
+                  typeof loc.coords.heading === "number" &&
+                  Number.isFinite(loc.coords.heading) &&
+                  loc.coords.heading >= 0
+                    ? loc.coords.heading
+                    : null,
               },
               status: "granted",
             });

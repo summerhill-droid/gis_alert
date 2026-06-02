@@ -1,184 +1,295 @@
 import { Feather } from "@expo/vector-icons";
-import { BlurView } from "expo-blur";
-import React, { useEffect } from "react";
-import { Platform, Pressable, StyleSheet, Text, View } from "react-native";
-import Animated, {
-  Easing,
-  useAnimatedStyle,
-  useSharedValue,
-  withRepeat,
-  withSequence,
-  withTiming,
-} from "react-native-reanimated";
-import { useSafeAreaInsets } from "react-native-safe-area-context";
+import React, { useState } from "react";
+import { ScrollView, StyleSheet, Text, TouchableOpacity, View } from "react-native";
 
 import { useColors } from "@/hooks/useColors";
-import { useProtection } from "@/contexts/ProtectionContext";
+import { useSmartAlert } from "@/hooks/useSmartAlert";
+import {
+  getBehaviorLabelKo,
+  getDistanceZoneLabelKo,
+  getSignalLabelKo,
+} from "@/services/alertLogic";
+
+function formatDistance(distanceM?: number) {
+  if (typeof distanceM !== "number" || !Number.isFinite(distanceM)) {
+    return "확인 중";
+  }
+
+  return `${Math.round(distanceM)}m`;
+}
+
+function formatSeconds(sec?: number) {
+  if (typeof sec !== "number" || !Number.isFinite(sec)) {
+    return "없음";
+  }
+
+  return `${sec}초`;
+}
+
+function formatAngle(angle?: number) {
+  if (typeof angle !== "number" || !Number.isFinite(angle)) {
+    return "매칭 없음";
+  }
+
+  return `${angle}°`;
+}
+
+function getLevelColor(level: string, colors: ReturnType<typeof useColors>) {
+  if (level === "위험") return colors.danger;
+  if (level === "경고") return "#FF8A00";
+  if (level === "주의") return colors.warning;
+  return colors.mutedForeground;
+}
+
+function StatusRow({
+  label,
+  value,
+  valueColor,
+}: {
+  label: string;
+  value: string;
+  valueColor?: string;
+}) {
+  const colors = useColors();
+
+  return (
+    <View style={styles.row}>
+      <Text style={[styles.label, { color: colors.mutedForeground }]}>
+        {label}
+      </Text>
+      <Text
+        style={[
+          styles.value,
+          {
+            color: valueColor ?? colors.foreground,
+          },
+        ]}
+        numberOfLines={3}
+      >
+        {value}
+      </Text>
+    </View>
+  );
+}
 
 export function StatusHeader() {
   const colors = useColors();
-  const insets = useSafeAreaInsets();
-  const { enabled, toggle, locationStatus } = useProtection();
+  const alert = useSmartAlert();
+  const [expanded, setExpanded] = useState(false);
 
-  const dot = useSharedValue(0);
-  useEffect(() => {
-    if (enabled) {
-      dot.value = withRepeat(
-        withSequence(
-          withTiming(1, { duration: 900, easing: Easing.inOut(Easing.quad) }),
-          withTiming(0, { duration: 900, easing: Easing.inOut(Easing.quad) }),
-        ),
-        -1,
-        false,
-      );
-    } else {
-      dot.value = withTiming(0, { duration: 200 });
-    }
-  }, [enabled, dot]);
+  const levelColor = getLevelColor(alert.level, colors);
 
-  const dotStyle = useAnimatedStyle(() => ({
-    opacity: 0.4 + 0.6 * dot.value,
-    transform: [{ scale: 0.9 + 0.25 * dot.value }],
-  }));
+  const v2xText = `${getSignalLabelKo(alert.signalState)} (${alert.signalState})`;
 
-  const topPad =
-    Platform.OS === "web" ? Math.max(insets.top, 67) : insets.top + 6;
+  const crosswalkText = alert.crosswalkName
+    ? `${alert.crosswalkName} · ${formatDistance(alert.distanceM)}`
+    : `가까운 횡단보도 확인 중 · ${formatDistance(alert.distanceM)}`;
 
   return (
     <View
-      pointerEvents="box-none"
-      style={[styles.wrap, { paddingTop: topPad }]}
+      style={[
+        styles.container,
+        {
+          backgroundColor: colors.card,
+          borderColor: colors.border,
+          borderRadius: colors.radius + 4,
+        },
+      ]}
     >
-      <View style={styles.row}>
-        <View style={[styles.card, { borderRadius: colors.radius }]}>
-          <BlurView
-            intensity={Platform.OS === "ios" ? 60 : 0}
-            tint="dark"
-            style={StyleSheet.absoluteFill}
-          />
+      <TouchableOpacity
+        activeOpacity={0.8}
+        onPress={() => setExpanded((prev) => !prev)}
+        style={styles.header}
+      >
+        <View style={styles.headerLeft}>
           <View
             style={[
-              StyleSheet.absoluteFill,
+              styles.iconBox,
               {
-                backgroundColor:
-                  Platform.OS === "ios" ? "rgba(11,16,32,0.55)" : colors.card,
-                borderRadius: colors.radius,
+                backgroundColor: `${levelColor}22`,
               },
             ]}
-          />
-          <View style={styles.cardInner}>
-            <View style={styles.brandRow}>
-              <View style={[styles.brandMark, { backgroundColor: colors.danger }]}>
-                <Feather name="alert-triangle" size={14} color="#fff" />
-              </View>
-              <Text style={[styles.brand, { color: colors.foreground }]}>
-                Smombie<Text style={{ color: colors.danger }}>Alert</Text>
-              </Text>
-            </View>
+          >
+            <Feather name="activity" size={18} color={levelColor} />
+          </View>
 
-            <View style={styles.metaRow}>
-              <Animated.View
-                style={[
-                  styles.statusDot,
-                  dotStyle,
-                  { backgroundColor: enabled ? colors.safe : colors.mutedForeground },
-                ]}
-              />
-              <Text style={[styles.metaText, { color: colors.mutedForeground }]}>
-                {enabled ? "보호 모드 작동 중" : "보호 모드 꺼짐"}
-                {"  ·  "}
-                {locationStatus === "granted"
-                  ? "GPS 추적 중"
-                  : locationStatus === "simulated"
-                  ? "데모 위치"
-                  : locationStatus === "denied"
-                  ? "위치 권한 없음"
-                  : "위치 확인 중"}
-              </Text>
-            </View>
+          <View style={styles.headerTextBox}>
+            <Text style={[styles.title, { color: colors.foreground }]}>
+              알림로직 검증 패널
+            </Text>
+            <Text
+              style={[styles.subtitle, { color: colors.mutedForeground }]}
+              numberOfLines={1}
+            >
+              {formatDistance(alert.distanceM)} · {getBehaviorLabelKo(alert.behavior)} · {alert.level}
+            </Text>
           </View>
         </View>
 
-        <Pressable
-          onPress={toggle}
-          style={({ pressed }) => [
-            styles.toggle,
-            {
-              backgroundColor: enabled ? colors.danger : colors.secondary,
-              borderRadius: colors.radius,
-              opacity: pressed ? 0.85 : 1,
-            },
-          ]}
-        >
+        <View style={styles.headerRight}>
+          <View
+            style={[
+              styles.levelBadge,
+              {
+                backgroundColor: `${levelColor}22`,
+                borderColor: levelColor,
+              },
+            ]}
+          >
+            <Text style={[styles.levelText, { color: levelColor }]}>
+              {alert.level}
+            </Text>
+          </View>
+
           <Feather
-            name={enabled ? "shield" : "shield-off"}
-            size={22}
-            color={enabled ? "#fff" : colors.mutedForeground}
+            name={expanded ? "chevron-up" : "chevron-down"}
+            size={20}
+            color={colors.mutedForeground}
           />
-        </Pressable>
-      </View>
+        </View>
+      </TouchableOpacity>
+
+      {expanded ? (
+        <ScrollView
+          horizontal={false}
+          showsVerticalScrollIndicator={false}
+          style={styles.scroll}
+          contentContainerStyle={styles.scrollContent}
+        >
+          <StatusRow label="가까운 횡단보도" value={crosswalkText} />
+
+          <StatusRow
+            label="거리구간"
+            value={getDistanceZoneLabelKo(alert.distanceZone)}
+          />
+
+          <StatusRow label="V2X" value={v2xText} />
+
+          <StatusRow label="잔여초" value={formatSeconds(alert.remainingSec)} />
+
+          <StatusRow label="방향오차" value={formatAngle(alert.angleError)} />
+
+          <StatusRow
+            label="행동"
+            value={`${getBehaviorLabelKo(alert.behavior)} (${alert.behavior})`}
+          />
+
+          <StatusRow
+            label="알림 단계"
+            value={alert.level}
+            valueColor={levelColor}
+          />
+
+          <StatusRow
+            label="알림 메시지"
+            value={alert.message || "알림 없음"}
+          />
+
+          <StatusRow label="판단 이유" value={alert.reason} />
+
+          <StatusRow
+            label="횡단보도 선택"
+            value={
+              alert.crosswalkSelectionReason === "heading"
+                ? `진행방향 기준${
+                    typeof alert.headingError === "number"
+                      ? ` · 진행방향오차 ${alert.headingError}°`
+                      : ""
+                  }`
+                : "최단거리 기준"
+            }
+          />
+
+          {alert.intersectionName ? (
+            <StatusRow label="연동 교차로" value={alert.intersectionName} />
+          ) : null}
+        </ScrollView>
+      ) : null}
     </View>
   );
 }
 
 const styles = StyleSheet.create({
-  wrap: {
-    position: "absolute",
-    top: 0,
-    left: 0,
-    right: 0,
-    paddingHorizontal: 16,
-    zIndex: 20,
+  container: {
+    marginHorizontal: 12,
+    marginTop: 10,
+    padding: 10,
+    borderWidth: 1,
+    maxHeight: 390,
+  },
+  header: {
+    flexDirection: "row",
+    alignItems: "center",
+    justifyContent: "space-between",
+    gap: 10,
+  },
+  headerLeft: {
+    flexDirection: "row",
+    alignItems: "center",
+    gap: 10,
+    flex: 1,
+  },
+  headerTextBox: {
+    flex: 1,
+  },
+  iconBox: {
+    width: 34,
+    height: 34,
+    borderRadius: 17,
+    alignItems: "center",
+    justifyContent: "center",
+  },
+  title: {
+    fontSize: 15,
+    fontFamily: "Inter_700Bold",
+  },
+  subtitle: {
+    marginTop: 2,
+    fontSize: 11,
+    fontFamily: "Inter_400Regular",
+  },
+  headerRight: {
+    flexDirection: "row",
+    alignItems: "center",
+    gap: 8,
+  },
+  levelBadge: {
+    paddingHorizontal: 10,
+    paddingVertical: 5,
+    borderRadius: 999,
+    borderWidth: 1,
+  },
+  levelText: {
+    fontSize: 13,
+    fontFamily: "Inter_700Bold",
+  },
+  scroll: {
+    maxHeight: 300,
+    marginTop: 10,
+  },
+  scrollContent: {
+    gap: 6,
+    paddingBottom: 4,
   },
   row: {
     flexDirection: "row",
+    alignItems: "flex-start",
+    justifyContent: "space-between",
     gap: 10,
-    alignItems: "stretch",
+    paddingVertical: 6,
+    borderBottomWidth: StyleSheet.hairlineWidth,
+    borderBottomColor: "rgba(128,128,128,0.25)",
   },
-  card: {
-    flex: 1,
-    overflow: "hidden",
-  },
-  cardInner: {
-    paddingHorizontal: 16,
-    paddingVertical: 12,
-    gap: 6,
-  },
-  brandRow: {
-    flexDirection: "row",
-    alignItems: "center",
-    gap: 8,
-  },
-  brandMark: {
-    width: 26,
-    height: 26,
-    borderRadius: 8,
-    alignItems: "center",
-    justifyContent: "center",
-  },
-  brand: {
-    fontSize: 17,
-    fontFamily: "Inter_700Bold",
-    letterSpacing: 0.2,
-  },
-  metaRow: {
-    flexDirection: "row",
-    alignItems: "center",
-    gap: 8,
-  },
-  statusDot: {
-    width: 8,
-    height: 8,
-    borderRadius: 4,
-  },
-  metaText: {
+  label: {
+    width: 92,
     fontSize: 12,
-    fontFamily: "Inter_500Medium",
-    letterSpacing: 0.2,
+    fontFamily: "Inter_600SemiBold",
   },
-  toggle: {
-    width: 54,
-    alignItems: "center",
-    justifyContent: "center",
+  value: {
+    flex: 1,
+    textAlign: "right",
+    fontSize: 12,
+    lineHeight: 17,
+    fontFamily: "Inter_500Medium",
   },
 });

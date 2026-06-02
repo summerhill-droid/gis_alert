@@ -15,7 +15,11 @@ import { DANGER_ZONES, DangerZone, SEOUL_CENTER } from "@/data/dangerZones";
 import { useUserLocation, type LocationState } from "@/hooks/useUserLocation";
 import { haversine } from "@/services/seoulSignals";
 
-type Position = { lat: number; lng: number };
+type Position = {
+  lat: number;
+  lng: number;
+  heading?: number | null;
+};
 
 type ProtectionState = {
   enabled: boolean;

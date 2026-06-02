@@ -13,6 +13,9 @@ import { useV2XSignals } from "@/hooks/useV2XSignals";
 // 빌드 스크립트(`scripts/src/buildCrosswalks.ts`)가 생성하는 컴팩트 튜플:
 // [id, gu, address, intersection, lat, lng] — 39k행. require()로 Metro 번들에 포함됨.
 import CROSSWALKS_RAW from "@/assets/crosswalks.json";
+// 보행등(신호등) 좌표 — [lat, lng] 튜플 배열. 경찰청 데이터 24k행.
+// 횡단보도에 실제 신호등이 있는지 시각적으로 확인하기 위한 작은 마커.
+import PED_LIGHTS_RAW from "@/assets/pedestrian_lights.json";
 
 const KAKAO_KEY = "f24b3e12e3246e647e222f62c534115a";
 // 한 번에 렌더하는 핀의 상한. 매우 줌아웃된 상태에서 수천개를 그리지 않도록 보호.
@@ -25,21 +28,25 @@ type Crosswalk = {
   intersection: string; // 괄호 제거된 표시용 이름
   lat: number;
   lng: number;
+  hasLight: boolean; // 25m 내 보행등 존재 여부 (빌드 시 사전 계산)
 };
-type Tuple = [string, string, string, string, number, number];
+// 빌드 산출물 튜플: [id, gu, address, intersection, lat, lng, hasLight(0|1)]
+type Tuple = [string, string, string, string, number, number, number];
 // 빌드 단계에서 "-"/빈값은 빈 문자열로 정규화됨. 여기서는 추가로 괄호 제거만 수행.
 const CROSSWALKS: Crosswalk[] = (CROSSWALKS_RAW as Tuple[]).map(
-  ([id, gu, address, intersection, lat, lng]) => ({
+  ([id, gu, address, intersection, lat, lng, hasLight]) => ({
     id,
     gu,
     address,
     intersection: stripParens(intersection),
     lat,
     lng,
+    hasLight: hasLight === 1,
   }),
 );
 
-/** 지도 viewport(bbox) 안의 횡단보도만 추려서 반환. */
+/** 지도 viewport(bbox) 안의 횡단보도만 추려서 반환.
+    cap 을 초과하면 viewport 중심에 가까운 것부터 남긴다(주변 우선). */
 function findInBounds(
   list: Crosswalk[],
   swLat: number,
@@ -52,12 +59,58 @@ function findInBounds(
   const hiLat = Math.max(swLat, neLat);
   const loLng = Math.min(swLng, neLng);
   const hiLng = Math.max(swLng, neLng);
+  const cLat = (loLat + hiLat) / 2;
+  const cLng = (loLng + hiLng) / 2;
   const out: Crosswalk[] = [];
   for (const c of list) {
     if (c.lat < loLat || c.lat > hiLat) continue;
     if (c.lng < loLng || c.lng > hiLng) continue;
     out.push(c);
-    if (out.length >= cap) break;
+  }
+  // cap 이하면 그대로, 초과하면 중심거리순 정렬 후 컷.
+  if (out.length > cap) {
+    out.sort((a, b) => {
+      const da = (a.lat - cLat) ** 2 + (a.lng - cLng) ** 2;
+      const db = (b.lat - cLat) ** 2 + (b.lng - cLng) ** 2;
+      return da - db;
+    });
+    return out.slice(0, cap);
+  }
+  return out;
+}
+
+// 보행등 좌표 배열: [[lat,lng],...]
+const PED_LIGHTS: [number, number][] = PED_LIGHTS_RAW as [number, number][];
+// 한 번에 그리는 보행등 상한.
+const MAX_LIGHTS = 400;
+
+/** viewport 안의 보행등 좌표만 반환. cap 초과 시 중심 가까운 순. */
+function lightsInBounds(
+  swLat: number,
+  swLng: number,
+  neLat: number,
+  neLng: number,
+  cap: number,
+): [number, number][] {
+  const loLat = Math.min(swLat, neLat);
+  const hiLat = Math.max(swLat, neLat);
+  const loLng = Math.min(swLng, neLng);
+  const hiLng = Math.max(swLng, neLng);
+  const cLat = (loLat + hiLat) / 2;
+  const cLng = (loLng + hiLng) / 2;
+  const out: [number, number][] = [];
+  for (const p of PED_LIGHTS) {
+    if (p[0] < loLat || p[0] > hiLat) continue;
+    if (p[1] < loLng || p[1] > hiLng) continue;
+    out.push(p);
+  }
+  if (out.length > cap) {
+    out.sort((a, b) => {
+      const da = (a[0] - cLat) ** 2 + (a[1] - cLng) ** 2;
+      const db = (b[0] - cLat) ** 2 + (b[1] - cLng) ** 2;
+      return da - db;
+    });
+    return out.slice(0, cap);
   }
   return out;
 }
@@ -80,13 +133,8 @@ function buildHtml(bg: string) {
     70%{box-shadow:0 0 0 18px rgba(59,130,246,0);}
     100%{box-shadow:0 0 0 0 rgba(59,130,246,0);}
   }
-  /* 횡단보도 핀 — 위치 정렬은 CustomOverlay 의 xAnchor/yAnchor (둘 다 0.5) 가
-     담당한다. CSS 에서 translate(-50%,-50%) 같은 중앙 보정을 추가로 걸면
-     좌표에서 어긋나므로 절대 추가하지 말 것. transition/scale 만 사용. */
-  /* CSV 횡단보도 핀 — V2X 마커(채워진 큰 원)와 시각적으로 구분되도록
-     흰색 배경 + 회색 테두리의 작은 원. */
   .cw-pin{
-    width:16px;height:16px;border-radius:50%;
+    width:18px;height:18px;border-radius:50%;
     background:transparent;border:2px solid #2196F3;
     box-shadow:0 1px 3px rgba(0,0,0,0.4);
     transition:transform .15s ease, box-shadow .15s ease;
@@ -94,12 +142,32 @@ function buildHtml(bg: string) {
     touch-action:manipulation;
     -webkit-user-select:none;user-select:none;
   }
+  .cw-pin.green{ background:#4CAF50; border-color:#fff; }
+  .cw-pin.red  { background:#E84545; border-color:#fff; }
+  .cw-pin.grey { background:#9E9E9E; border-color:#fff; }
   .cw-pin.pressing{
     transform:scale(1.6);
     box-shadow:0 4px 10px rgba(0,0,0,0.45);
   }
-  /* 팝업 — yAnchor:1.0 + xAnchor:0.5 로 핀 바로 위에 정렬.
-     수직 갭만 margin-bottom 으로 확보 (수평 보정 금지). */
+  .cw-sec{
+    margin-bottom:10px;
+    color:#fff;
+    padding:2px 8px;
+    border-radius:999px;
+    font:700 12px -apple-system,Inter,"Apple SD Gothic Neo",sans-serif;
+    white-space:nowrap;
+    box-shadow:0 2px 6px rgba(0,0,0,0.45);
+    pointer-events:none;
+    letter-spacing:0.2px;
+  }
+  .cw-sec.green{ background:#4CAF50; }
+  .cw-sec.red  { background:#E84545; }
+  .ped-light{
+    width:7px;height:7px;border-radius:50%;
+    background:#FFC107;border:1.5px solid #fff;
+    box-shadow:0 0 0 1px rgba(0,0,0,0.35);
+    pointer-events:none;
+  }
   .cw-popup{
     background:rgba(11,16,32,0.95);
     color:#F4F6FB;
@@ -112,10 +180,6 @@ function buildHtml(bg: string) {
     pointer-events:none;
     margin-bottom:14px;
   }
-  /* Crosswalks 탭에서 선택된 핀을 강조하는 빨간 물방울(teardrop) 마커.
-     일반 cw-pin 과 시각적으로 확실히 구분되도록 SVG 로 그린다.
-     위치 정렬은 Kakao CustomOverlay 의 xAnchor:0.5 / yAnchor:1.0 에 일임.
-     CSS transform 으로 이중 보정하지 않는다 (그러면 좌표에서 어긋남). */
   .cw-highlight{
     pointer-events:none;
     filter:drop-shadow(0 4px 8px rgba(0,0,0,0.55));
@@ -126,9 +190,6 @@ function buildHtml(bg: string) {
     0%,100%{transform:translateY(0);}
     50%{transform:translateY(-4px);}
   }
-  /* 핀 위쪽에 떠 있는 교차로명 라벨.
-     CustomOverlay 의 xAnchor:0.5 + yAnchor:1.0 로 라벨의 하단-중앙이 좌표에 정렬됨.
-     핀(반경 7px) 위로 띄우기 위한 수직 갭만 margin-bottom 으로 확보. 수평 보정 금지. */
   .cw-label{
     margin-bottom:10px;
     background:rgba(255,255,255,0.95);
@@ -142,8 +203,6 @@ function buildHtml(bg: string) {
     pointer-events:none;
     letter-spacing:0.1px;
   }
-  /* V2X 보행 신호 마커 — 교차로 좌표 정중앙 정렬(xAnchor:0.5/yAnchor:0.5).
-     색상은 인라인 background 로, 라벨은 별도 오버레이로 핀 우측에 띄움. */
   .v2x-pin{
     width:16px;height:16px;border-radius:50%;
     border:2px solid #fff;
@@ -153,8 +212,6 @@ function buildHtml(bg: string) {
   .v2x-pin.green{ background:#4CAF50; }
   .v2x-pin.red  { background:#E84545; }
   .v2x-pin.grey { background:#666666; }
-  /* 라벨: 핀 오른쪽에 살짝 띄워서 부착. xAnchor:0 + yAnchor:0.5 로 좌표 우측에 붙음.
-     수평 갭은 margin-left 로 확보 (CSS translate 보정 금지). */
   .v2x-label{
     margin-left:14px;
     background:rgba(11,16,32,0.85);
@@ -182,6 +239,9 @@ function buildHtml(bg: string) {
   var popupHideTimer = null;
   var highlightOverlay = null;
   var v2xOverlays = [];
+  var lightOverlays = [];
+  var v2xSignals = [];
+  var SIGNAL_MATCH_RADIUS = 45;
   var userLat = 37.5665, userLng = 126.978;
 
   function post(msg){
@@ -241,20 +301,16 @@ function buildHtml(bg: string) {
       position: new kakao.maps.LatLng(userLat, userLng),
       content: dot,
       yAnchor: 0.5, xAnchor: 0.5,
-      // 항상 다른 모든 마커(횡단보도/V2X/팝업/하이라이트) 위에 렌더.
       zIndex: 9999
     });
 
     kakao.maps.event.addListener(map, 'click', hidePopup);
-    // 사양: 사용자가 지도를 움직이거나 줌하면 viewport 안의 핀을 다시 계산.
     kakao.maps.event.addListener(map, 'idle', emitBounds);
 
     post({type:'ready'});
-    // 초기 bounds 도 즉시 전송 (idle 이 항상 발화한다는 보장이 없는 환경 대비).
     setTimeout(emitBounds, 0);
   }
 
-  /* ───────── 거리 계산 ───────── */
   function haversine(lat1, lng1, lat2, lng2){
     var R = 6371000;
     var toRad = function(d){ return d * Math.PI / 180; };
@@ -269,7 +325,61 @@ function buildHtml(bg: string) {
     return m < 1000 ? Math.round(m) + 'm' : (m/1000).toFixed(1) + 'km';
   }
 
-  /* ───────── 팝업 ───────── */
+  function bearing(lat1, lng1, lat2, lng2){
+    var toRad = function(d){ return d*Math.PI/180; };
+    var toDeg = function(r){ return r*180/Math.PI; };
+    var dLng = toRad(lng2 - lng1);
+    var y = Math.sin(dLng) * Math.cos(toRad(lat2));
+    var x = Math.cos(toRad(lat1))*Math.sin(toRad(lat2)) -
+            Math.sin(toRad(lat1))*Math.cos(toRad(lat2))*Math.cos(dLng);
+    var b = toDeg(Math.atan2(y, x));
+    return (b + 360) % 360;
+  }
+  function angleDiff(a, b){
+    var d = Math.abs(a - b) % 360;
+    return d > 180 ? 360 - d : d;
+  }
+
+  function matchSignal(cwLat, cwLng){
+    var nearest = null, nearestDist = Infinity;
+    for (var i = 0; i < v2xSignals.length; i++){
+      var s = v2xSignals[i];
+      if (s.lat == null || s.lng == null) continue;
+      var d = haversine(cwLat, cwLng, s.lat, s.lng);
+      if (d < nearestDist){ nearestDist = d; nearest = s; }
+    }
+    if (!nearest || nearestDist > SIGNAL_MATCH_RADIUS){
+      return { nearIntersection: false, phase: null };
+    }
+    var cwBearing = bearing(nearest.lat, nearest.lng, cwLat, cwLng);
+    var dirs = nearest.dirs || [];
+    var best = null, bestAngle = Infinity;
+    for (var j = 0; j < dirs.length; j++){
+      var dir = dirs[j];
+      if (dir.phase !== 'green' && dir.phase !== 'red') continue;
+      var ad = angleDiff(cwBearing, dir.bearing);
+      if (ad < bestAngle){ bestAngle = ad; best = dir; }
+    }
+    if (best){
+      return {
+        nearIntersection: true,
+        phase: best.phase,
+        remainingSec: best.remainingSec,
+        statNm: best.statNm,
+        name: nearest.name
+      };
+    }
+    if (nearest.color === 'green' || nearest.color === 'red'){
+      return {
+        nearIntersection: true,
+        phase: nearest.color,
+        remainingSec: nearest.remainingSec,
+        name: nearest.name
+      };
+    }
+    return { nearIntersection: true, phase: null, name: nearest.name };
+  }
+
   function showPopup(item, lat, lng){
     hidePopup();
     var dist = haversine(userLat, userLng, lat, lng);
@@ -292,7 +402,6 @@ function buildHtml(bg: string) {
     clearTimeout(popupHideTimer);
   }
 
-  /* ───────── 횡단보도 핀 렌더 ───────── */
   function clearCrosswalks(){
     crosswalkOverlays.forEach(function(o){ o.setMap(null); });
     crosswalkOverlays = [];
@@ -301,17 +410,21 @@ function buildHtml(bg: string) {
     clearCrosswalks();
     items.forEach(function(item){
       var pos = new kakao.maps.LatLng(item.lat, item.lng);
+      var sig = item.hasLight ? matchSignal(item.lat, item.lng) : null;
+      var sigColor = (sig && sig.phase) ? sig.phase : null;
+
+      var pinClass = 'cw-pin';
+      if (sigColor) pinClass += ' ' + sigColor;
+      else if (item.hasLight && sig && sig.nearIntersection) pinClass += ' grey';
 
       var el = document.createElement('div');
-      el.className = 'cw-pin';
-      // 사양: 탭 시 팝업(교차로명 · 거리). pointerdown 으로 약간의 피드백.
+      el.className = pinClass;
       var onTap = function(e){
         e.stopPropagation && e.stopPropagation();
         showPopup(item, item.lat, item.lng);
       };
       el.addEventListener('click', onTap);
       el.addEventListener('touchend', function(e){
-        // touch 환경에서는 click 합성 지연이 있을 수 있으므로 직접 처리.
         e.preventDefault && e.preventDefault();
         onTap(e);
       });
@@ -325,10 +438,26 @@ function buildHtml(bg: string) {
       });
       crosswalkOverlays.push(ov);
 
-      // 교차로명 라벨 — 핀 위쪽 중앙에 흰 배경 칩으로 표시.
-      // 데이터 파이프라인에서 이미 괄호 제거 + "-"/빈값은 빈 문자열로 정규화됨.
       var name = (item.intersection || '').trim();
-      if (name && name !== '-') {
+      if (name === '-') name = '';
+
+      if (sigColor) {
+        var hasSec = (typeof sig.remainingSec === 'number' && isFinite(sig.remainingSec));
+        var typeTxt = sig.statNm || (sigColor === 'green' ? '보행' : '정지');
+var secTxt = hasSec ? (typeTxt + ' ' + sig.remainingSec + 's') : typeTxt;
+        var labelTxt = name ? (name + ' ' + secTxt) : secTxt;
+        var secEl = document.createElement('div');
+        secEl.className = 'cw-sec ' + sigColor;
+        secEl.textContent = labelTxt;
+        var secOv = new kakao.maps.CustomOverlay({
+          map: map,
+          position: pos,
+          content: secEl,
+          yAnchor: 1.0, xAnchor: 0.5,
+          zIndex: 22
+        });
+        crosswalkOverlays.push(secOv);
+      } else if (name) {
         var lbl = document.createElement('div');
         lbl.className = 'cw-label';
         lbl.textContent = name;
@@ -336,7 +465,6 @@ function buildHtml(bg: string) {
           map: map,
           position: pos,
           content: lbl,
-          // 라벨 하단-중앙이 좌표에 정렬되도록 yAnchor:1.0, xAnchor:0.5.
           yAnchor: 1.0, xAnchor: 0.5,
           zIndex: 21
         });
@@ -345,60 +473,16 @@ function buildHtml(bg: string) {
     });
   }
 
-  /* ───────── V2X 보행 신호 마커 ───────── */
   function clearV2X(){
     v2xOverlays.forEach(function(o){ o.setMap(null); });
     v2xOverlays = [];
   }
   function renderV2X(items){
     clearV2X();
-    if (!items || !items.length) return;
-    var emoji = { green:'🟢', red:'🔴', grey:'⚪' };
-    items.forEach(function(it){
-      if (it.lat == null || it.lng == null) return;
-      var pos = new kakao.maps.LatLng(it.lat, it.lng);
-      var color = (it.color === 'green' || it.color === 'red') ? it.color : 'grey';
-
-      // 핀
-      var dot = document.createElement('div');
-      dot.className = 'v2x-pin ' + color;
-      var pinOv = new kakao.maps.CustomOverlay({
-        map: map,
-        position: pos,
-        content: dot,
-        yAnchor: 0.5, xAnchor: 0.5,
-        zIndex: 30
-      });
-      v2xOverlays.push(pinOv);
-
-      // 라벨 — 핀 우측에 부착.
-      //  - green/red: "🟢 12s" / "🔴 5s" (잔여시간 없으면 emoji 만)
-      //  - grey: "⚫ 망원역" 형태 (교차로명 있을 때만 표시, 시간 없음)
-      var labelText = null;
-      if (color === 'grey') {
-        if (it.name) labelText = emoji.grey + ' ' + it.name;
-      } else {
-        var hasSec = (typeof it.remainingSec === 'number' && isFinite(it.remainingSec));
-        labelText = emoji[color] + (hasSec ? (' ' + it.remainingSec + 's') : '');
-      }
-      if (labelText) {
-        var lbl = document.createElement('div');
-        lbl.className = 'v2x-label';
-        lbl.textContent = labelText;
-        var lblOv = new kakao.maps.CustomOverlay({
-          map: map,
-          position: pos,
-          content: lbl,
-          // 핀(반경 8px) 오른쪽에 라벨 좌측이 닿도록 yAnchor:0.5 / xAnchor:0.
-          yAnchor: 0.5, xAnchor: 0,
-          zIndex: 31
-        });
-        v2xOverlays.push(lblOv);
-      }
-    });
+    v2xSignals = items || [];
   }
+  var lastCrosswalkItems = [];
 
-  /* ───────── 외부에 노출되는 API ───────── */
   window.updateLocation = function(lat, lng, follow){
     userLat = lat; userLng = lng;
     if (!userOverlay) return;
@@ -410,12 +494,35 @@ function buildHtml(bg: string) {
 
   window.updateCrosswalks = function(items){
     if (!map) return;
-    renderCrosswalks(items || []);
+    lastCrosswalkItems = items || [];
+    renderCrosswalks(lastCrosswalkItems);
   };
 
   window.updateV2XSignals = function(items){
     if (!map) return;
     renderV2X(items || []);
+    renderCrosswalks(lastCrosswalkItems);
+  };
+
+  function clearLights(){
+    lightOverlays.forEach(function(o){ o.setMap(null); });
+    lightOverlays = [];
+  }
+  window.updateLights = function(points){
+    if (!map) return;
+    clearLights();
+    (points || []).forEach(function(p){
+      var el = document.createElement('div');
+      el.className = 'ped-light';
+      var ov = new kakao.maps.CustomOverlay({
+        map: map,
+        position: new kakao.maps.LatLng(p[0], p[1]),
+        content: el,
+        yAnchor: 0.5, xAnchor: 0.5,
+        zIndex: 10
+      });
+      lightOverlays.push(ov);
+    });
   };
 
   window.recenter = function(lat, lng){
@@ -428,7 +535,6 @@ function buildHtml(bg: string) {
     map.setLevel(2);
     map.panTo(new kakao.maps.LatLng(lat, lng));
   };
-  // 빨간 teardrop SVG. xAnchor/yAnchor 는 마커의 뾰족한 끝이 좌표에 닿도록 조정.
   window.setHighlight = function(lat, lng){
     if (!map) return;
     window.clearHighlight();
@@ -454,7 +560,6 @@ function buildHtml(bg: string) {
       highlightOverlay = null;
     }
   };
-  // RN 쪽에서 명시적으로 bounds 재요청.
   window.requestBounds = function(){ emitBounds(); };
 
   kakao.maps.load(init);
@@ -469,9 +574,10 @@ export function KakaoMap() {
   const { position } = useProtection();
   const readyRef = useRef(false);
   const iframeRef = useRef<HTMLIFrameElement | null>(null);
-  const v2xSignals = useV2XSignals();
 
-  /** WebView(네이티브) + iframe(웹) 양쪽에 동일 스크립트를 주입. */
+  // 실전용: 내 위치 주변 교차로의 신호를 자동으로 받아온다.
+  const v2xSignals = useV2XSignals(position);
+
   const runInWebview = useCallback((js: string) => {
     if (Platform.OS === "web") {
       const w = iframeRef.current?.contentWindow as
@@ -488,19 +594,27 @@ export function KakaoMap() {
     }
   }, []);
 
-  // viewport 안의 핀 목록을 계산해 WebView 로 푸시.
   const pushPinsForBounds = useCallback(
     (swLat: number, swLng: number, neLat: number, neLng: number) => {
-      const pins = findInBounds(CROSSWALKS, swLat, swLng, neLat, neLng, MAX_PINS);
+      const pins = findInBounds(CROSSWALKS, swLat, swLng, neLat, neLng, MAX_PINS).map(
+        (c) => ({
+          id: c.id,
+          intersection: c.intersection,
+          address: c.address,
+          lat: c.lat,
+          lng: c.lng,
+          hasLight: c.hasLight,
+        }),
+      );
+      const lights = lightsInBounds(swLat, swLng, neLat, neLng, MAX_LIGHTS);
       runInWebview(
-        `window.updateCrosswalks && window.updateCrosswalks(${JSON.stringify(pins)});`,
+        `window.updateCrosswalks && window.updateCrosswalks(${JSON.stringify(pins)});` +
+          `window.updateLights && window.updateLights(${JSON.stringify(lights)});`,
       );
     },
     [runInWebview],
   );
 
-  // 사용자 위치 갱신은 WebView 의 사용자 dot 위치만 갱신.
-  // 핀 갱신은 viewport(idle) 기반으로 분리되어 위치 변경과 독립적으로 동작.
   useEffect(() => {
     if (!readyRef.current) return;
     runInWebview(
@@ -508,8 +622,6 @@ export function KakaoMap() {
     );
   }, [position.lat, position.lng, runInWebview]);
 
-  // V2X 보행 신호: 2초마다 갱신되는 마커 배열을 그대로 WebView 로 푸시.
-  // 빈 배열도 보내서(=업스트림 실패) 이전 마커가 stale 하게 남지 않도록 한다.
   useEffect(() => {
     if (!readyRef.current) return;
     runInWebview(
@@ -517,7 +629,6 @@ export function KakaoMap() {
     );
   }, [v2xSignals, runInWebview]);
 
-  // Crosswalks 탭에서 setMapTarget 으로 푸시한 좌표를 받아 지도 중앙으로 이동 + 강조 핀 표시.
   const pendingTargetRef = useRef<{ lat: number; lng: number } | null>(null);
   useEffect(() => {
     const flush = (lat: number, lng: number) => {
@@ -536,7 +647,6 @@ export function KakaoMap() {
     return unsub;
   }, [runInWebview]);
 
-  // "내 위치" 리셋 버튼: 사용자 GPS 로 다시 센터 + 강조 핀 제거.
   const handleRecenterToMe = () => {
     runInWebview(
       `window.recenter && window.recenter(${position.lat}, ${position.lng});` +
@@ -562,7 +672,6 @@ export function KakaoMap() {
     }
   };
 
-  // WebView → RN 메시지: { type:'ready' } 또는 { type:'bounds', swLat,..., neLng }.
   const handleMessageData = useCallback(
     (data: unknown) => {
       if (!data || typeof data !== "object") return;
@@ -589,13 +698,11 @@ export function KakaoMap() {
     } catch {}
   };
 
-  // 웹(iframe): 부모 window 에서 메시지 수신.
   useEffect(() => {
     if (Platform.OS !== "web") return;
     const onMsg = (e: MessageEvent) => {
       const payload = (e?.data as { __kakaomap?: unknown })?.__kakaomap;
       if (payload == null) return;
-      // 구버전 호환: 'ready' 문자열 그대로도 처리.
       if (payload === "ready") handleReady();
       else handleMessageData(payload);
     };
