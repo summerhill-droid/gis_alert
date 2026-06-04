@@ -1,335 +1,429 @@
-export type Behavior = "Baseline" | "Navigation" | "Typing" | "Watching";
-
 export type AlertLevel = "OFF" | "주의" | "경고" | "위험";
 
-export type DistanceZone = "far" | "approach" | "near";
+export type DistanceZone = "far" | "approach" | "near" | "unknown";
 
-export type SignalState =
-  | "protected-to-allowed"
-  | "protected-movement-allowed"
-  | "permissive-movement-allowed"
-  | "protected-clearance"
-  | "permissive-clearance"
-  | "stop-and-remain"
-  | "stop-then-proceed"
-  | "dark"
-  | "green"
-  | "red"
-  | "grey"
-  | "unknown";
+/**
+ * Baseline = 주머니 보행 / 일반 보행 기준 상태
+ * Still은 현재 ML API에는 없을 수 있지만,
+ * 알림로직상 OFF 처리를 위해 타입에 포함해둔다.
+ */
+export type Behavior =
+  | "Still"
+  | "Baseline"
+  | "Navigation"
+  | "Watching"
+  | "Typing";
 
 export type SmartAlertResult = {
   level: AlertLevel;
   title: string;
   message: string;
   reason: string;
+
   distanceZone: DistanceZone;
   distanceM?: number;
+
   behavior: Behavior;
-  signalState: SignalState;
+
+  /**
+   * V2X 원본 신호값 또는 앱 내부 변환값
+   * 예:
+   * protected-movement-allowed
+   * permissive-movement-allowed
+   * protected-clearance
+   * permissive-clearance
+   * stop-and-remain
+   * dark
+   * unknown
+   */
+  signalState?: string | null;
   remainingSec?: number;
+
   crosswalkName?: string;
   intersectionName?: string;
 
-  // 진행방향 기반 횡단보도 선택 결과 확인용
   headingError?: number;
   crosswalkSelectionReason?: "heading" | "nearest";
-
-  // V2X 방향별 신호 매칭 결과 확인용
   angleError?: number;
+
+  behaviorApiSource?: "mock-api" | "real-api" | "fallback";
+  behaviorApiLoading?: boolean;
+  behaviorApiError?: string;
+
+  sensorWindowReady?: boolean;
+  sensorWindowSampleCount?: number;
 };
 
-export function getDistanceZone(distanceM?: number | null): DistanceZone {
-  if (distanceM == null || !Number.isFinite(distanceM)) return "far";
-  if (distanceM > 30) return "far";
-  if (distanceM > 10) return "approach";
-  return "near";
-}
+type SignalKind =
+  | "protected-movement-allowed"
+  | "permissive-movement-allowed"
+  | "protected-clearance"
+  | "permissive-clearance"
+  | "stop-and-remain"
+  | "dark"
+  | "unknown";
 
-export function getAlertLevel(
-  distanceM: number | undefined,
-  behavior: Behavior,
-): AlertLevel {
-  const zone = getDistanceZone(distanceM);
-
-  // 30m 밖이면 횡단보도 맥락이 약하므로 알림 없음
-  if (zone === "far") return "OFF";
-
-  // Baseline은 일반 보행 또는 비몰입 상태로 보고 알림 없음
-  if (behavior === "Baseline") return "OFF";
-
-  // 10m 밖 ~ 30m 이내
-  if (zone === "approach") {
-    if (behavior === "Navigation") return "주의";
-    if (behavior === "Typing") return "경고";
-    if (behavior === "Watching") return "경고";
+function getDistanceZone(distanceM?: number): DistanceZone {
+  if (distanceM == null || !Number.isFinite(distanceM)) {
+    return "unknown";
   }
 
-  // 10m 이내
-  if (zone === "near") {
+  if (distanceM <= 10) return "near";
+  if (distanceM <= 30) return "approach";
+  return "far";
+}
+
+/**
+ * V2X 원본값을 메시지 선택용 신호 상태로 정리한다.
+ * 여기서는 알림 단계를 바꾸지 않고, 메시지 문구만 결정한다.
+ */
+function normalizeSignalKind(signalState?: string | null): SignalKind {
+  if (!signalState) return "unknown";
+
+  const raw = String(signalState).trim().toLowerCase();
+
+  if (
+    raw.includes("protected-movement-allowed") ||
+    raw.includes("protected-to-allowed") ||
+    raw.includes("protected-movement")
+  ) {
+    return "protected-movement-allowed";
+  }
+
+  if (
+    raw.includes("permissive-movement-allowed") ||
+    raw.includes("permissive-movement")
+  ) {
+    return "permissive-movement-allowed";
+  }
+
+  if (raw.includes("protected-clearance")) {
+    return "protected-clearance";
+  }
+
+  if (raw.includes("permissive-clearance")) {
+    return "permissive-clearance";
+  }
+
+  if (
+    raw.includes("stop-and-remain") ||
+    raw.includes("stop-and-remain") ||
+    raw.includes("stop-and-remain") ||
+    raw === "red"
+  ) {
+    return "stop-and-remain";
+  }
+
+  if (raw.includes("dark")) {
+    return "dark";
+  }
+
+  /**
+   * 혹시 다른 코드에서 단순 green/yellow로 들어올 경우를 대비
+   */
+  if (raw === "green") {
+    return "protected-movement-allowed";
+  }
+
+  if (raw === "yellow") {
+    return "protected-clearance";
+  }
+
+  if (raw.includes("unknown")) {
+    return "unknown";
+  }
+
+  return "unknown";
+}
+
+/**
+ * 알림 단계 결정
+ *
+ * 핵심:
+ * V2X 신호는 단계 결정에 사용하지 않는다.
+ * 단계는 오직 거리구간 + 행동분류값으로 결정한다.
+ */
+function getAlertLevel(input: {
+  distanceZone: DistanceZone;
+  behavior: Behavior;
+}): AlertLevel {
+  const { distanceZone, behavior } = input;
+
+  if (distanceZone === "far" || distanceZone === "unknown") {
+    return "OFF";
+  }
+
+  if (behavior === "Still" || behavior === "Baseline") {
+    return "OFF";
+  }
+
+  if (distanceZone === "approach") {
+    if (behavior === "Navigation") return "주의";
+    if (behavior === "Typing" || behavior === "Watching") return "경고";
+  }
+
+  if (distanceZone === "near") {
     if (behavior === "Navigation") return "경고";
-    if (behavior === "Typing") return "위험";
-    if (behavior === "Watching") return "위험";
+    if (behavior === "Typing" || behavior === "Watching") return "위험";
   }
 
   return "OFF";
 }
 
-export function normalizeSignalState(raw?: string | null): SignalState {
-  const s = String(raw ?? "").toLowerCase().trim();
-
-  if (!s) return "unknown";
-
-  if (s.includes("protected-to-allowed")) return "protected-to-allowed";
-  if (s.includes("protected-movement-allowed")) return "protected-movement-allowed";
-  if (s.includes("permissive-movement-allowed")) return "permissive-movement-allowed";
-  if (s.includes("protected-clearance")) return "protected-clearance";
-  if (s.includes("permissive-clearance")) return "permissive-clearance";
-  if (s.includes("stop-and-remain")) return "stop-and-remain";
-  if (s.includes("stop-then-proceed")) return "stop-then-proceed";
-  if (s.includes("dark")) return "dark";
-
-  // useV2XSignals에서 color 값만 넘어오는 경우 대비
-  if (s === "green") return "green";
-  if (s === "red") return "red";
-  if (s === "grey") return "grey";
-
-  return "unknown";
+function getAlertTitle(level: AlertLevel): string {
+  switch (level) {
+    case "주의":
+      return "주의 알림";
+    case "경고":
+      return "경고 알림";
+    case "위험":
+      return "위험 알림";
+    case "OFF":
+    default:
+      return "알림 없음";
+  }
 }
 
-export function getAlertTitle(level: AlertLevel): string {
-  if (level === "주의") return "주의 알림";
-  if (level === "경고") return "경고 알림";
-  if (level === "위험") return "위험 알림";
-  return "알림 없음";
+/**
+ * V2X 신호별 메시지 로직
+ *
+ * 주의 / 경고 / 위험 단계는 행동 × 거리로 정해진 상태이고,
+ * 여기서는 V2X 신호 상태에 따라 메시지만 바꾼다.
+ */
+function getAlertMessage(level: AlertLevel, signalKind: SignalKind): string {
+  if (level === "OFF") {
+    return "현재 위험 알림 없음";
+  }
+
+  const messages: Record<
+    SignalKind,
+    {
+      주의: string;
+      경고: string;
+      위험: string;
+    }
+  > = {
+    "protected-movement-allowed": {
+      주의: "전방 횡단보도입니다. 전방을 주시하세요.",
+      경고: "횡단보도입니다. 스마트폰을 내리고 전방을 주시하세요.",
+      위험: "횡단 중 스마트폰 사용 감지! 즉시 폰을 내리고 전방을 보세요.",
+    },
+
+    "permissive-movement-allowed": {
+      주의: "전방 횡단보도입니다. 우회전 차량에 주의하세요.",
+      경고: "횡단보도! 우회전 차량 위험, 스마트폰을 내려주세요.",
+      위험: "우회전 차량 위험! 즉시 폰을 내리세요.",
+    },
+
+    "protected-clearance": {
+      주의: "신호가 곧 바뀝니다. 전방을 주시하세요.",
+      경고: "신호 종료 중! 스마트폰을 내리고 멈추세요.",
+      위험: "신호 종료! 즉시 폰을 내리고 멈추세요.",
+    },
+
+    "permissive-clearance": {
+      주의: "신호가 곧 바뀝니다. 우회전 차량에 주의하세요.",
+      경고: "신호 종료, 우회전 차량 위험! 스마트폰을 내려주세요.",
+      위험: "신호 종료, 우회전 위험! 즉시 폰을 내리세요.",
+    },
+
+    "stop-and-remain": {
+      주의: "빨간불입니다. 전방을 주시하세요.",
+      경고: "빨간불! 스마트폰을 내리고 멈추세요.",
+      위험: "빨간불! 즉시 멈추고 폰을 내리세요.",
+    },
+
+    dark: {
+      주의: "신호 없는 횡단보도입니다. 전방을 주시하세요.",
+      경고: "신호 없는 횡단보도입니다. 스마트폰을 내려주세요.",
+      위험: "신호 없는 횡단보도 진입! 즉시 폰을 내리세요.",
+    },
+
+    unknown: {
+      주의: "신호를 확인할 수 없습니다. 전방을 주시하세요.",
+      경고: "신호를 확인할 수 없습니다. 스마트폰을 내려주세요.",
+      위험: "신호를 확인할 수 없습니다. 즉시 폰을 내리세요!",
+    },
+  };
+
+  return messages[signalKind][level];
 }
 
+/**
+ * AlertOverlay, StatusHeader에서 사용하는 행동 라벨
+ */
 export function getBehaviorLabelKo(behavior: Behavior): string {
-  if (behavior === "Baseline") return "일반 보행";
-  if (behavior === "Navigation") return "지도 사용";
-  if (behavior === "Typing") return "타이핑";
-  if (behavior === "Watching") return "영상 시청";
-  return "행동 확인 중";
+  switch (behavior) {
+    case "Still":
+      return "정지";
+    case "Baseline":
+      return "일반 보행";
+    case "Navigation":
+      return "지도 사용";
+    case "Watching":
+      return "영상 시청";
+    case "Typing":
+      return "타이핑";
+    default:
+      return behavior;
+  }
 }
 
-export function getSignalLabelKo(signalState: SignalState): string {
-  if (
-    signalState === "protected-to-allowed" ||
-    signalState === "protected-movement-allowed" ||
-    signalState === "green"
-  ) {
-    return "보행 신호";
+function getDistanceZoneLabelKo(distanceZone: DistanceZone): string {
+  switch (distanceZone) {
+    case "far":
+      return "30m 밖";
+    case "approach":
+      return "10~30m";
+    case "near":
+      return "10m 이내";
+    case "unknown":
+    default:
+      return "거리 확인 중";
   }
-
-  if (signalState === "permissive-movement-allowed") {
-    return "우회전 주의 신호";
-  }
-
-  if (signalState === "protected-clearance") {
-    return "신호 종료 임박";
-  }
-
-  if (signalState === "permissive-clearance") {
-    return "우회전 주의·신호 종료 임박";
-  }
-
-  if (signalState === "stop-and-remain" || signalState === "red") {
-    return "정지 신호";
-  }
-
-  if (signalState === "stop-then-proceed") {
-    return "주의 후 진행 신호";
-  }
-
-  if (signalState === "dark" || signalState === "grey") {
-    return "신호 정보 없음";
-  }
-
-  return "신호 확인 중";
 }
 
-export function getAlertMessage(
-  level: AlertLevel,
-  signalState: SignalState,
-): string {
-  if (level === "OFF") return "";
-
-  const isGreen =
-    signalState === "protected-to-allowed" ||
-    signalState === "protected-movement-allowed" ||
-    signalState === "green";
-
-  const isRightTurnGreen = signalState === "permissive-movement-allowed";
-
-  const isClearance =
-    signalState === "protected-clearance" ||
-    signalState === "permissive-clearance";
-
-  const isRed =
-    signalState === "stop-and-remain" ||
-    signalState === "red";
-
-  const isNoSignal =
-    signalState === "dark" ||
-    signalState === "grey" ||
-    signalState === "unknown";
-
-  if (isGreen) {
-    if (level === "주의") {
-      return "전방 횡단보도입니다. 전방을 주시하세요.";
-    }
-    if (level === "경고") {
-      return "횡단보도 접근 중입니다. 스마트폰을 내리고 전방을 주시하세요.";
-    }
-    if (level === "위험") {
-      return "횡단보도 근접 상태에서 스마트폰 사용이 감지되었습니다. 즉시 폰을 내리고 전방을 보세요.";
-    }
+function getSignalKindLabelKo(signalKind: SignalKind): string {
+  switch (signalKind) {
+    case "protected-movement-allowed":
+      return "보행 가능 신호";
+    case "permissive-movement-allowed":
+      return "보행 가능, 우회전 차량 주의";
+    case "protected-clearance":
+      return "신호 종료 중";
+    case "permissive-clearance":
+      return "신호 종료 중, 우회전 차량 주의";
+    case "stop-and-remain":
+      return "적색 신호";
+    case "dark":
+      return "신호 없는 횡단보도";
+    case "unknown":
+    default:
+      return "신호 확인 불가";
   }
-
-  if (isRightTurnGreen) {
-    if (level === "주의") {
-      return "전방 횡단보도입니다. 우회전 차량에 주의하세요.";
-    }
-    if (level === "경고") {
-      return "우회전 차량 위험이 있습니다. 스마트폰을 내리고 주변을 확인하세요.";
-    }
-    if (level === "위험") {
-      return "우회전 차량 위험이 있습니다. 즉시 폰을 내리고 주변을 확인하세요.";
-    }
-  }
-
-  if (isClearance) {
-    if (level === "주의") {
-      return "신호가 곧 바뀔 수 있습니다. 전방을 주시하세요.";
-    }
-    if (level === "경고") {
-      return "신호 종료가 임박했습니다. 스마트폰을 내리고 멈출 준비를 하세요.";
-    }
-    if (level === "위험") {
-      return "신호 종료가 임박했습니다. 즉시 폰을 내리고 주변을 확인하세요.";
-    }
-  }
-
-  if (isRed) {
-    if (level === "주의") {
-      return "빨간불입니다. 전방 신호를 확인하세요.";
-    }
-    if (level === "경고") {
-      return "빨간불입니다. 스마트폰을 내리고 멈추세요.";
-    }
-    if (level === "위험") {
-      return "빨간불입니다. 즉시 멈추고 폰을 내리세요.";
-    }
-  }
-
-  if (isNoSignal) {
-    if (level === "주의") {
-      return "전방 횡단보도입니다. 좌우를 확인하세요.";
-    }
-    if (level === "경고") {
-      return "신호 정보가 없습니다. 스마트폰을 내리고 주변을 확인하세요.";
-    }
-    if (level === "위험") {
-      return "횡단보도 근접 상태입니다. 즉시 폰을 내리고 주변을 확인하세요.";
-    }
-  }
-
-  return "전방을 주시하세요.";
 }
 
-export function getDistanceZoneLabelKo(zone: DistanceZone): string {
-  if (zone === "far") return "30m 밖";
-  if (zone === "approach") return "10m 밖~30m 이내";
-  if (zone === "near") return "10m 이내";
-  return "거리 확인 중";
+/**
+ * AlertOverlay에서 사용하는 V2X 신호 라벨
+ */
+export function getSignalLabelKo(signalState?: string | null): string {
+  const signalKind = normalizeSignalKind(signalState);
+
+  switch (signalKind) {
+    case "protected-movement-allowed":
+      return "보행 가능 신호";
+    case "permissive-movement-allowed":
+      return "우회전 차량 주의";
+    case "protected-clearance":
+      return "신호 종료 중";
+    case "permissive-clearance":
+      return "신호 종료, 우회전 주의";
+    case "stop-and-remain":
+      return "적색 신호";
+    case "dark":
+      return "신호 없음";
+    case "unknown":
+    default:
+      return "신호 확인 불가";
+  }
 }
 
-export function getAlertReason(input: {
-  distanceM?: number;
-  behavior: Behavior;
+function getAlertReason(input: {
   level: AlertLevel;
   distanceZone: DistanceZone;
-  signalState: SignalState;
+  behavior: Behavior;
+  signalKind: SignalKind;
+  distanceM?: number;
 }): string {
+  const distanceLabel = getDistanceZoneLabelKo(input.distanceZone);
+  const behaviorLabel = getBehaviorLabelKo(input.behavior);
+  const signalLabel = getSignalKindLabelKo(input.signalKind);
+
   const distanceText =
-    typeof input.distanceM === "number"
+    input.distanceM != null && Number.isFinite(input.distanceM)
       ? `${Math.round(input.distanceM)}m`
-      : "거리 확인 불가";
+      : "거리 확인 중";
 
-  if (input.distanceZone === "far") {
-    return `가까운 횡단보도까지 ${distanceText}로 30m 밖이므로 알림을 발생시키지 않음`;
+  if (input.level === "OFF") {
+    if (input.distanceZone === "far") {
+      return `현재 횡단보도와의 거리가 ${distanceText}로 30m 밖이므로 알림을 표시하지 않음.`;
+    }
+
+    if (input.behavior === "Still" || input.behavior === "Baseline") {
+      return `현재 행동이 ${behaviorLabel}으로 분류되어 스마트폰 몰입 보행으로 판단하지 않음.`;
+    }
+
+    return "현재 조건은 알림 기준에 해당하지 않음.";
   }
 
-  if (input.behavior === "Baseline") {
-    return `행동분류값이 Baseline이므로 일반 보행 또는 비몰입 상태로 판단하여 알림을 발생시키지 않음`;
-  }
-
-  if (input.distanceZone === "approach") {
-    if (input.behavior === "Navigation") {
-      return `횡단보도 10~30m 접근 구간에서 Navigation 행동이 감지되어 주의 단계로 판단`;
-    }
-
-    if (input.behavior === "Typing") {
-      return `횡단보도 10~30m 접근 구간에서 Typing 행동이 감지되어 경고 단계로 판단`;
-    }
-
-    if (input.behavior === "Watching") {
-      return `횡단보도 10~30m 접근 구간에서 Watching 행동이 감지되어 경고 단계로 판단`;
-    }
-  }
-
-  if (input.distanceZone === "near") {
-    if (input.behavior === "Navigation") {
-      return `횡단보도 10m 이내 근접 구간에서 Navigation 행동이 감지되어 경고 단계로 판단`;
-    }
-
-    if (input.behavior === "Typing") {
-      return `횡단보도 10m 이내 근접 구간에서 Typing 행동이 감지되어 위험 단계로 판단`;
-    }
-
-    if (input.behavior === "Watching") {
-      return `횡단보도 10m 이내 근접 구간에서 Watching 행동이 감지되어 위험 단계로 판단`;
-    }
-  }
-
-  return `거리구간, 행동분류값, V2X 신호 상태를 종합하여 ${input.level} 단계로 판단`;
+  return `거리구간은 ${distanceLabel}, 행동은 ${behaviorLabel}으로 판단되어 ${input.level} 단계로 분류됨. V2X 신호는 ${signalLabel}로 메시지에 반영됨.`;
 }
 
-  export function buildSmartAlert(input: {
-    distanceM?: number;
-    behavior: Behavior;
-    signalState?: string | null;
-    remainingSec?: number;
-    crosswalkName?: string;
-    intersectionName?: string;
-    headingError?: number;
-    crosswalkSelectionReason?: "heading" | "nearest";
-    angleError?: number;
-  }): SmartAlertResult {
-    const signalState = normalizeSignalState(input.signalState);
-    const level = getAlertLevel(input.distanceM, input.behavior);
-    const distanceZone = getDistanceZone(input.distanceM);
-    
-    return {
-      level,
-      title: getAlertTitle(level),
-      message: getAlertMessage(level, signalState),
-      reason: getAlertReason({
-        distanceM: input.distanceM,
-        behavior: input.behavior,
-        level,
-        distanceZone,
-        signalState,
-      }),
-      distanceZone,
-      distanceM: input.distanceM,
-      behavior: input.behavior,
-      signalState,
-      remainingSec: input.remainingSec,
-      crosswalkName: input.crosswalkName,
-      intersectionName: input.intersectionName,
-      headingError: input.headingError,
-      crosswalkSelectionReason: input.crosswalkSelectionReason,
-      angleError: input.angleError,
-    };
+export function buildSmartAlert(input: {
+  distanceM?: number;
+  behavior: Behavior;
+  signalState?: string | null;
+  remainingSec?: number;
+
+  crosswalkName?: string;
+  intersectionName?: string;
+
+  headingError?: number;
+  crosswalkSelectionReason?: "heading" | "nearest";
+  angleError?: number;
+
+  behaviorApiSource?: "mock-api" | "real-api" | "fallback";
+  behaviorApiLoading?: boolean;
+  behaviorApiError?: string;
+
+  sensorWindowReady?: boolean;
+  sensorWindowSampleCount?: number;
+}): SmartAlertResult {
+  const distanceZone = getDistanceZone(input.distanceM);
+  const signalKind = normalizeSignalKind(input.signalState);
+
+  const level = getAlertLevel({
+    distanceZone,
+    behavior: input.behavior,
+  });
+
+  const title = getAlertTitle(level);
+  const message = getAlertMessage(level, signalKind);
+
+  const reason = getAlertReason({
+    level,
+    distanceZone,
+    behavior: input.behavior,
+    signalKind,
+    distanceM: input.distanceM,
+  });
+
+  return {
+    level,
+    title,
+    message,
+    reason,
+
+    distanceZone,
+    distanceM: input.distanceM,
+
+    behavior: input.behavior,
+
+    signalState: input.signalState ?? signalKind,
+    remainingSec: input.remainingSec,
+
+    crosswalkName: input.crosswalkName,
+    intersectionName: input.intersectionName,
+
+    headingError: input.headingError,
+    crosswalkSelectionReason: input.crosswalkSelectionReason,
+    angleError: input.angleError,
+
+    behaviorApiSource: input.behaviorApiSource,
+    behaviorApiLoading: input.behaviorApiLoading,
+    behaviorApiError: input.behaviorApiError,
+
+    sensorWindowReady: input.sensorWindowReady,
+    sensorWindowSampleCount: input.sensorWindowSampleCount,
+  };
 }

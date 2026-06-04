@@ -1,7 +1,8 @@
-import { useMemo } from "react";
+import { useEffect, useMemo, useRef, useState } from "react";
 
 import { useProtection } from "@/contexts/ProtectionContext";
 import { useBehaviorPrediction } from "@/hooks/useBehaviorPrediction";
+import { useBehaviorWindowPayload } from "@/hooks/useBehaviorWindowPayload";
 import {
   useNearbyCsvCrosswalks,
   type NearbyCsvCrosswalk,
@@ -12,17 +13,23 @@ import {
   bearing,
   matchV2XSignal,
 } from "@/services/matchV2XSignal";
-import { buildSmartAlert, type SmartAlertResult } from "@/services/alertLogic";
+import {
+  buildSmartAlert,
+  type Behavior,
+  type SmartAlertResult,
+} from "@/services/alertLogic";
 
-// 화면 표시용으로는 넓게 찾음
-// 그래야 30m 밖이어도 "가까운 횡단보도"와 거리가 표시됨
 const CROSSWALK_DISPLAY_RADIUS_M = 500;
-
-// 알림 판단용 기준
 const ALERT_CONTEXT_RADIUS_M = 30;
-
-// 진행방향 기반 선택 허용 오차
 const MAX_HEADING_ERROR_DEG = 70;
+
+/**
+ * 행동분류 안정화 설정
+ *
+ * 현재 행동분류 API는 약 2초마다 결과를 반환한다.
+ * 최근 5회 결과는 약 10초 정도의 행동 패턴을 의미한다.
+ */
+const BEHAVIOR_HISTORY_SIZE = 5;
 
 type PositionWithHeading = {
   lat: number;
@@ -44,31 +51,18 @@ function isValidHeading(heading: unknown): heading is number {
   );
 }
 
-/**
- * 진행방향 기반 횡단보도 선택
- *
- * 핵심:
- * 1. 화면 표시용으로는 500m 이내 횡단보도를 불러옴
- * 2. 30m 이내 후보가 있으면 그 안에서 진행방향 기반 선택
- * 3. 30m 이내 후보가 없으면 가장 가까운 횡단보도를 표시만 함
- * 4. 알림 단계는 distanceM 기준으로 buildSmartAlert에서 판단함
- */
 function selectCrosswalkByHeading(
   position: PositionWithHeading,
   candidates: NearbyCsvCrosswalk[],
 ): SelectedCrosswalk | undefined {
   if (!candidates.length) return undefined;
 
-  // useNearbyCsvCrosswalks 결과는 거리순 정렬되어 있음
   const nearest = candidates[0];
 
-  // 30m 이내 후보만 알림 맥락 후보로 사용
   const alertContextCandidates = candidates.filter(
     (c) => c.distance <= ALERT_CONTEXT_RADIUS_M,
   );
 
-  // 30m 안에 횡단보도가 없으면 가장 가까운 횡단보도를 표시만 함
-  // 이 경우 buildSmartAlert에서 30m 밖으로 판단되어 OFF가 됨
   if (!alertContextCandidates.length) {
     return {
       ...nearest,
@@ -76,7 +70,6 @@ function selectCrosswalkByHeading(
     };
   }
 
-  // heading이 없으면 30m 이내 후보 중 가장 가까운 횡단보도 선택
   if (!isValidHeading(position.heading)) {
     return {
       ...alertContextCandidates[0],
@@ -101,7 +94,6 @@ function selectCrosswalkByHeading(
     }
   }
 
-  // 진행방향과 너무 다른 후보밖에 없으면 30m 이내 최단거리 후보 사용
   if (!best || bestHeadingError > MAX_HEADING_ERROR_DEG) {
     return {
       ...alertContextCandidates[0],
@@ -116,28 +108,134 @@ function selectCrosswalkByHeading(
   };
 }
 
+function countBehavior(history: Behavior[], target: Behavior): number {
+  return history.filter((b) => b === target).length;
+}
+
+/**
+ * 최근 행동분류 결과의 빈도를 기반으로 최종 행동값을 안정화한다.
+ *
+ * 우선순위:
+ * 1. Typing 2회 이상 → Typing
+ * 2. Watching 2회 이상 → Watching
+ * 3. Navigation 3회 이상 → Navigation
+ * 4. Baseline 4회 이상 → Baseline
+ * 5. 애매하면 이전 안정화 행동 유지
+ *
+ * 이유:
+ * Typing/Watching은 위험도가 높은 행동이므로 2회 이상만 반복되어도 반영한다.
+ * Navigation은 중간위험 행동이므로 3회 이상 반복될 때 반영한다.
+ * Baseline은 일시적 오분류로 알림이 바로 꺼지는 것을 막기 위해 4회 이상일 때만 반영한다.
+ */
+function getStableBehaviorFromHistory(
+  history: Behavior[],
+  previousStableBehavior: Behavior,
+): Behavior {
+  if (!history.length) return previousStableBehavior;
+
+  /**
+   * 초기에는 history가 충분히 쌓이지 않았으므로
+   * 현재 결과를 빠르게 반영한다.
+   */
+  if (history.length < 3) {
+    return history[history.length - 1];
+  }
+
+  const typingCount = countBehavior(history, "Typing");
+  const watchingCount = countBehavior(history, "Watching");
+  const navigationCount = countBehavior(history, "Navigation");
+  const baselineCount = countBehavior(history, "Baseline");
+
+  if (typingCount >= 2) {
+    return "Typing";
+  }
+
+  if (watchingCount >= 2) {
+    return "Watching";
+  }
+
+  if (navigationCount >= 3) {
+    return "Navigation";
+  }
+
+  if (baselineCount >= 4) {
+    return "Baseline";
+  }
+
+  /**
+   * Still은 현재 ML API에는 없을 수 있지만,
+   * 혹시 들어오는 경우에는 반복될 때만 반영한다.
+   */
+  const stillCount = countBehavior(history, "Still");
+  if (stillCount >= 4) {
+    return "Still";
+  }
+
+  return previousStableBehavior;
+}
+
 export function useSmartAlert(): SmartAlertResult {
   const { position } = useProtection();
 
-  // 현재는 임시 행동값, 나중에는 하윤이 ML API 결과
-  const behavior = useBehaviorPrediction();
+  const behaviorWindow = useBehaviorWindowPayload();
 
-  // 여기 중요
-  // 30m가 아니라 500m로 찾아야 30m 밖에서도 가까운 횡단보도 이름/거리 표시 가능
+  const behaviorPrediction = useBehaviorPrediction(
+    behaviorWindow.ready ? behaviorWindow.payload : undefined,
+  );
+
+  /**
+   * 최근 행동분류 결과 저장
+   */
+  const behaviorHistoryRef = useRef<Behavior[]>([]);
+  const [stableBehavior, setStableBehavior] = useState<Behavior>(
+    behaviorPrediction.behavior,
+  );
+
+  useEffect(() => {
+    const nextBehavior = behaviorPrediction.behavior;
+
+    behaviorHistoryRef.current = [
+      ...behaviorHistoryRef.current,
+      nextBehavior,
+    ].slice(-BEHAVIOR_HISTORY_SIZE);
+
+    setStableBehavior((prevStableBehavior) => {
+      const nextStableBehavior = getStableBehaviorFromHistory(
+        behaviorHistoryRef.current,
+        prevStableBehavior,
+      );
+
+      console.log(
+        "[SmartAlert] behavior history=",
+        behaviorHistoryRef.current,
+        "raw=",
+        nextBehavior,
+        "stable=",
+        nextStableBehavior,
+      );
+
+      return nextStableBehavior;
+    });
+  }, [behaviorPrediction.behavior]);
+
+  /**
+   * 알림로직에는 raw behavior가 아니라
+   * 최근 5회 빈도 기반으로 안정화된 행동값을 사용한다.
+   */
+  const behavior = stableBehavior;
+
   const nearbyCrosswalks = useNearbyCsvCrosswalks(
     position,
     CROSSWALK_DISPLAY_RADIUS_M,
     2000,
   );
 
-  // V2X도 현재 위치 기준으로 호출
-  const v2xSignals = useV2XSignals(position);
+  const v2xSignals = useV2XSignals(position ?? undefined);
 
   return useMemo(() => {
-    const selectedCrosswalk = selectCrosswalkByHeading(
-      position,
-      nearbyCrosswalks,
-    );
+    const selectedCrosswalk = position
+      ? selectCrosswalkByHeading(position, nearbyCrosswalks)
+      : undefined;
 
     const matchedSignal = matchV2XSignal(selectedCrosswalk, v2xSignals);
 
@@ -146,14 +244,34 @@ export function useSmartAlert(): SmartAlertResult {
       behavior,
       signalState: matchedSignal?.statNm ?? matchedSignal?.phase,
       remainingSec: matchedSignal?.remainingSec,
+
       crosswalkName:
         selectedCrosswalk?.intersection ||
         selectedCrosswalk?.address ||
         selectedCrosswalk?.id,
+
       intersectionName: matchedSignal?.intersectionName,
       angleError: matchedSignal?.angleError,
       headingError: selectedCrosswalk?.headingError,
       crosswalkSelectionReason: selectedCrosswalk?.selectionReason,
+
+      behaviorApiSource: behaviorPrediction.source,
+      behaviorApiLoading: behaviorPrediction.loading,
+      behaviorApiError: behaviorWindow.error ?? behaviorPrediction.error,
+
+      sensorWindowReady: behaviorWindow.ready,
+      sensorWindowSampleCount: behaviorWindow.sampleCount,
     });
-  }, [position, nearbyCrosswalks, v2xSignals, behavior]);
+  }, [
+    position,
+    nearbyCrosswalks,
+    v2xSignals,
+    behavior,
+    behaviorPrediction.source,
+    behaviorPrediction.loading,
+    behaviorPrediction.error,
+    behaviorWindow.ready,
+    behaviorWindow.sampleCount,
+    behaviorWindow.error,
+  ]);
 }

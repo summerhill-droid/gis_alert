@@ -1,81 +1,145 @@
-import { useEffect, useState } from "react";
+import { useEffect, useRef, useState } from "react";
 
 import type { Behavior } from "@/services/alertLogic";
+import {
+  makeMockWindowPayload,
+  predictBehaviorFromWindow,
+  type BehaviorWindowPayload,
+} from "@/services/behaviorApi";
 
-// 지금 테스트할 행동값을 여기서 바꾸면 됨
-// "Baseline" | "Navigation" | "Typing" | "Watching"
-const DEFAULT_BEHAVIOR: Behavior = "Typing";
+type BehaviorApiSource = "mock-api" | "real-api" | "fallback";
 
-// 나중에 하윤이 Railway API 주소 생기면 여기에 넣기
-// 예: "https://xxxx.up.railway.app/predict/window"
-const ML_API_URL = "";
+type BehaviorPredictionState = {
+  behavior: Behavior;
+  source: BehaviorApiSource;
+  loading: boolean;
+  error?: string;
+  lastUpdatedAt?: string;
+  callCount: number;
+};
 
-function normalizeBehavior(value: unknown): Behavior {
-  const raw = String(value ?? "").toLowerCase();
+const DEFAULT_BEHAVIOR: Behavior = "Baseline";
+const ENABLE_MOCK_API_TEST = true;
+const PREDICT_INTERVAL_MS = 2000;
 
-  if (raw.includes("navigation")) return "Navigation";
-  if (raw.includes("typing")) return "Typing";
-  if (raw.includes("watching")) return "Watching";
-  if (raw.includes("baseline")) return "Baseline";
+export function useBehaviorPrediction(
+  windowPayload?: BehaviorWindowPayload | null,
+): BehaviorPredictionState {
+  const latestPayloadRef = useRef<BehaviorWindowPayload | null>(null);
+  const latestSourceRef = useRef<BehaviorApiSource>("fallback");
+  const runningRef = useRef(false);
 
-  return DEFAULT_BEHAVIOR;
-}
-
-export function useBehaviorPrediction(): Behavior {
-  const [behavior, setBehavior] = useState<Behavior>(DEFAULT_BEHAVIOR);
+  const [state, setState] = useState<BehaviorPredictionState>({
+    behavior: DEFAULT_BEHAVIOR,
+    source: "fallback",
+    loading: false,
+    callCount: 0,
+  });
 
   useEffect(() => {
-    // API 주소가 없으면 임시값 사용
-    if (!ML_API_URL) {
-      setBehavior(DEFAULT_BEHAVIOR);
-      return;
+    if (windowPayload) {
+      latestPayloadRef.current = windowPayload;
+      latestSourceRef.current = "real-api";
+    } else if (ENABLE_MOCK_API_TEST) {
+      latestPayloadRef.current = makeMockWindowPayload();
+      latestSourceRef.current = "mock-api";
+    } else {
+      latestPayloadRef.current = null;
+      latestSourceRef.current = "fallback";
     }
+  }, [windowPayload]);
 
+  useEffect(() => {
     let cancelled = false;
 
-    async function fetchPrediction() {
+    async function runPrediction() {
+      if (runningRef.current) return;
+
+      const payload = latestPayloadRef.current;
+      const source = latestSourceRef.current;
+
+      if (!payload) {
+        setState((prev) => ({
+          ...prev,
+          behavior: DEFAULT_BEHAVIOR,
+          source: "fallback",
+          loading: false,
+          error: "No behavior window payload is available yet.",
+        }));
+        return;
+      }
+
+      runningRef.current = true;
+
+      setState((prev) => ({
+        ...prev,
+        source,
+        loading: true,
+        error: undefined,
+      }));
+
       try {
-        const res = await fetch(ML_API_URL, {
-          method: "POST",
-          headers: {
-            "Content-Type": "application/json",
-          },
+        console.log(
+          "[BehaviorPrediction] CALL",
+          new Date().toLocaleTimeString(),
+          "source=",
+          source,
+          "axLast=",
+          payload.ax?.[payload.ax.length - 1],
+          "gxLast=",
+          payload.gx?.[payload.gx.length - 1],
+          "pitchLast=",
+          payload.pitch?.[payload.pitch.length - 1],
+        );
 
-          // 지금은 센서 feature 연결 전이므로 빈 배열
-          // 나중에 2초 window feature가 생기면 여기에 넣으면 됨
-          body: JSON.stringify({
-            features: [],
-          }),
-        });
+        const result = await predictBehaviorFromWindow(payload);
 
-        if (!res.ok) {
-          throw new Error(`ML API error: ${res.status}`);
-        }
+        console.log(
+          "[BehaviorPrediction] RESULT",
+          new Date().toLocaleTimeString(),
+          "behavior=",
+          result.behavior,
+        );
 
-        const json = await res.json();
+        if (cancelled) return;
 
-        // 하윤이 API 응답 키가 prediction 또는 behavior 중 하나라고 가정
-        const predicted = json.prediction ?? json.behavior ?? json.label;
-
-        if (!cancelled) {
-          setBehavior(normalizeBehavior(predicted));
-        }
+        setState((prev) => ({
+          behavior: result.behavior,
+          source,
+          loading: false,
+          error: undefined,
+          lastUpdatedAt: new Date().toLocaleTimeString(),
+          callCount: prev.callCount + 1,
+        }));
       } catch (e) {
-        console.log("[BehaviorPrediction] fallback:", e);
-        if (!cancelled) {
-          setBehavior(DEFAULT_BEHAVIOR);
-        }
+        if (cancelled) return;
+
+        const message =
+          e instanceof Error ? e.message : "Unknown behavior API error";
+
+        console.log("[BehaviorPrediction] ERROR", message);
+
+        setState((prev) => ({
+          ...prev,
+          behavior: DEFAULT_BEHAVIOR,
+          source: "fallback",
+          loading: false,
+          error: message,
+        }));
+      } finally {
+        runningRef.current = false;
       }
     }
 
-    fetchPrediction();
-    const id = setInterval(fetchPrediction, 3000);
+    runPrediction();
+
+    const timer = setInterval(runPrediction, PREDICT_INTERVAL_MS);
 
     return () => {
       cancelled = true;
-      clearInterval(id);
+      clearInterval(timer);
     };
   }, []);
 
-  return behavior;
+  return state;
 }

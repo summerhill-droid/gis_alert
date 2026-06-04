@@ -1,8 +1,7 @@
 import { useQuery } from "@tanstack/react-query";
-import { useMemo } from "react";
+import { useEffect, useMemo, useState } from "react";
 import {
   fetchSignals,
-  fetchSignalsByIds,
   getIntersections,
   haversine,
   DIR_BEARING,
@@ -10,7 +9,13 @@ import {
   type Phase,
 } from "@/services/seoulSignals";
 
-export type DirSignalOut = { bearing: number; phase: Phase; remainingSec?: number; statNm?: string };
+export type DirSignalOut = {
+  bearing: number;
+  phase: Phase;
+  remainingSec?: number;
+  statNm?: string;
+};
+
 export type V2XMarker = {
   itstId: string;
   lat: number;
@@ -19,88 +24,191 @@ export type V2XMarker = {
   remainingSec?: number;
   name?: string;
   dirs: DirSignalOut[];
+  isNearest?: boolean;
 };
 
 function phaseToColor(p: Phase): "green" | "red" | "grey" {
   return p === "green" ? "green" : p === "red" ? "red" : "grey";
 }
 
-// 내 위치 기준 이 반경(m) 안의 교차로만 신호를 호출한다.
-// 너무 크면 호출 대상이 많아져 한도를 빨리 쓰므로 1km 로 둔다.
 const NEARBY_RADIUS_M = 1000;
-// 한 번에 호출할 교차로 최대 개수(URL 길이/한도 보호).
 const MAX_NEARBY = 5;
+const COVERAGE_RADIUS_M = 3000;
+
+// API는 20초마다만 새로 호출하고,
+// 화면 표시는 이 tick으로 1초마다 remainingSec를 감소시킨다.
+const API_REFETCH_INTERVAL_MS = 20000;
+const API_STALE_TIME_MS = 18000;
+const LOCAL_TICK_MS = 1000;
+
+function getLiveRemainingSec(
+  baseRemainingSec: number | undefined,
+  dataUpdatedAt: number,
+  nowMs: number,
+): number | undefined {
+  if (typeof baseRemainingSec !== "number" || !Number.isFinite(baseRemainingSec)) {
+    return undefined;
+  }
+
+  if (!dataUpdatedAt) {
+    return Math.max(0, Math.round(baseRemainingSec));
+  }
+
+  const elapsedSec = Math.floor((nowMs - dataUpdatedAt) / 1000);
+  return Math.max(0, Math.round(baseRemainingSec - elapsedSec));
+}
 
 /**
- * 실전용: 내 위치(origin) 주변 교차로의 V2X 신호만 자동 호출·표시.
- * - 검색/선택 UI 없음. GPS 가 움직이면 주변 교차로가 자동으로 바뀐다.
- * - origin 을 ~100m 격자로 반올림해 쿼리키를 안정화(미세 이동마다 재호출 방지).
+ * 내 위치(origin) 기준:
+ * - 가까운 5개 → 풀 방위 데이터(isNearest=true): 녹/적 + 1초 카운트다운
+ * - 반경 3km 안에서 신호가 들어오는 그 외 교차로 → 회색 커버리지 마커
+ *
+ * 핵심:
+ * API는 20초마다 호출하지만, remainingSec는 앱 내부에서 1초마다 감소시켜 반환한다.
  */
 export function useV2XSignals(origin?: { lat: number; lng: number }): V2XMarker[] {
   const intersections = useMemo(() => getIntersections(), []);
+  const [nowMs, setNowMs] = useState(Date.now());
 
-  // 위치를 소수점 3자리(~110m)로 반올림 → 쿼리키 안정화.
+  useEffect(() => {
+    const timer = setInterval(() => {
+      setNowMs(Date.now());
+    }, LOCAL_TICK_MS);
+
+    return () => clearInterval(timer);
+  }, []);
+
   const gx = origin ? Math.round(origin.lat * 1000) : 0;
   const gy = origin ? Math.round(origin.lng * 1000) : 0;
 
-  // 주변 반경 안의 교차로 itstId (가까운 순, 최대 MAX_NEARBY 개).
   const nearbyIds = useMemo(() => {
     if (!origin) return [];
-    const withDist = intersections
+
+    return intersections
       .map((i) => ({
         id: i.itstId,
         d: haversine(origin, { lat: i.lat, lng: i.lng }),
       }))
       .filter((x) => x.d <= NEARBY_RADIUS_M)
       .sort((a, b) => a.d - b.d)
-      .slice(0, MAX_NEARBY);
-    return withDist.map((x) => x.id);
-    // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [intersections, gx, gy]);
+      .slice(0, MAX_NEARBY)
+      .map((x) => x.id);
+  }, [intersections, gx, gy, origin]);
+
   console.log("[V2X] origin=", origin, "nearby=", nearbyIds.length, nearbyIds);
-  
-  
 
   const q = useQuery({
-    queryKey: ["seoul", "signals", "byIds", nearbyIds.join(",")],  // 주변 ID 바뀌면 재호출
-    queryFn: () => fetchSignalsByIds(nearbyIds),                    // 주변 20개만 호출
-    enabled: nearbyIds.length > 0,
-    refetchInterval: 10000,
-    staleTime: 9000,
+    queryKey: ["seoul", "signals", "full"],
+    queryFn: () => fetchSignals(),
+    enabled: !!origin,
+    refetchInterval: API_REFETCH_INTERVAL_MS,
+    staleTime: API_STALE_TIME_MS,
     retry: 0,
     refetchOnWindowFocus: false,
   });
 
   return useMemo<V2XMarker[]>(() => {
-    if (!nearbyIds.length) return [];
-    const byId = new Map<string, Signal>();
-    for (const s of q.data ?? []) byId.set(s.itstId, s);
+    const data = q.data ?? [];
+    if (!data.length) return [];
 
-    const wanted = new Set(nearbyIds);
-    const seen = new Set<string>();
-    const out: V2XMarker[] = [];
+    const dataUpdatedAt = q.dataUpdatedAt || nowMs;
+
+    const byId = new Map<string, Signal>();
+    for (const s of data) {
+      byId.set(s.itstId, s);
+    }
+
+    const intersectionById = new Map<string, (typeof intersections)[number]>();
     for (const i of intersections) {
-      if (!wanted.has(i.itstId) || seen.has(i.itstId)) continue;
-      seen.add(i.itstId);
-      const sig = byId.get(i.itstId);
+      intersectionById.set(i.itstId, i);
+    }
+
+    const nearestSet = new Set(nearbyIds);
+    const out: V2XMarker[] = [];
+
+    // 1. 가까운 5개: 실제 신호 + 방위별 카운트다운
+    for (const id of nearbyIds) {
+      const i = intersectionById.get(id);
+      if (!i) continue;
+
+      const sig = byId.get(id);
       const dirs: DirSignalOut[] = [];
+
       if (sig?.dirs?.length) {
         for (const d of sig.dirs) {
           const bearing = DIR_BEARING[d.dir];
           if (bearing === undefined) continue;
-          dirs.push({ bearing, phase: d.phase, remainingSec: d.remainingSec, statNm: d.label });
+
+          dirs.push({
+            bearing,
+            phase: d.phase,
+            remainingSec: getLiveRemainingSec(
+              d.remainingSec,
+              dataUpdatedAt,
+              nowMs,
+            ),
+            statNm: d.label,
+          });
         }
       }
+
       out.push({
         itstId: i.itstId,
         lat: i.lat,
         lng: i.lng,
         color: sig ? phaseToColor(sig.phase) : "grey",
-        remainingSec: sig?.remainingSec,
+        remainingSec: getLiveRemainingSec(
+          sig?.remainingSec,
+          dataUpdatedAt,
+          nowMs,
+        ),
         name: i.name,
         dirs,
+        isNearest: true,
       });
     }
+
+    // 2. 반경 내 신호 있는 그 외 교차로: 회색 커버리지 마커
+    let coverage = 0;
+
+    for (const s of data) {
+      if (nearestSet.has(s.itstId)) continue;
+
+      const i = intersectionById.get(s.itstId);
+      if (!i) continue;
+
+      if (origin && haversine(origin, { lat: i.lat, lng: i.lng }) > COVERAGE_RADIUS_M) {
+        continue;
+      }
+
+      out.push({
+        itstId: i.itstId,
+        lat: i.lat,
+        lng: i.lng,
+        color: "grey",
+        name: i.name,
+        dirs: [],
+        isNearest: false,
+      });
+
+      coverage++;
+    }
+
+    console.log(
+      `[V2X] 표시: 가까운 ${nearbyIds.length}개 + 커버리지(회색) ${coverage}개 / tick=${new Date(
+        nowMs,
+      ).toLocaleTimeString()}`,
+    );
+
     return out;
-  }, [intersections, nearbyIds, q.data]);
+  }, [
+    intersections,
+    nearbyIds,
+    q.data,
+    q.dataUpdatedAt,
+    gx,
+    gy,
+    nowMs,
+    origin,
+  ]);
 }
